@@ -49,6 +49,18 @@ app = FastAPI(
     redoc_url=None,
 )
 
+
+@app.middleware("http")
+async def _no_cache_html(request: Request, call_next):
+    """HTML 页面不缓存（方案 §13：add_header Cache-Control no-store）。
+    这样改了 index.html 里的资源版本号（app.css?v=N）后，浏览器总能拿到最新页面，
+    不会出现"改了 CSS 但浏览器还在用旧版本"的缓存问题。"""
+    resp = await call_next(request)
+    ct = resp.headers.get("content-type", "")
+    if "text/html" in ct:
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    return resp
+
 app.include_router(router)
 
 
