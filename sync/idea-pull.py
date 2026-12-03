@@ -329,8 +329,12 @@ def fetch_all(cfg, state):
     return items
 
 
-def pass1(cfg, local, stats, problems):
-    """第 1 趟：拉没收到过的。"""
+def pass1(cfg, local, stats, problems, dry_run=False):
+    """第 1 趟：拉没收到过的。
+
+    dry_run=True 时**只统计、不下载、不落盘、不调 /pulled**——
+    GET 是只读的可以照发；下载（stage/commit）和 POST /pulled 一律跳过。
+    """
     items = fetch_all(cfg, "done")
     stats["listed"] = len(items)
 
@@ -343,12 +347,19 @@ def pass1(cfg, local, stats, problems):
         # 命中相同 sha256 → 不重下，但**照样调 /pulled**（§10.2）
         if want_sha and local.local_sha.get(id_) == want_sha:
             stats["skipped"] += 1
+            if dry_run:
+                stats["would_report"] += 1
+                continue
             try:
                 post_pulled(cfg, id_)
                 stats["reported"] += 1
             except ApiError as e:
                 stats["failed"] += 1
                 problems.append("  failed  pulled %s  HTTP %s" % (id_, e.code))
+            continue
+
+        if dry_run:
+            stats["would_download"] += 1
             continue
 
         # 本地有同 id 但 sha 不同 → 服务器是更新过的版本 → 直接覆盖（不加 .1 后缀）
@@ -405,12 +416,14 @@ def pass1(cfg, local, stats, problems):
 # --------------------------------------------------------------------------
 
 
-def pass2(cfg, local, stats, problems):
+def pass2(cfg, local, stats, problems, dry_run=False):
     """第 2 趟：服务器上已拉走、但标签可能被改过的条目。
 
     比对的是 **tags**，不是 sha256（正文哈希对标签变更不敏感）。
     这一趟**不调 /pulled**（已经是 pulled 状态，再调会在
     done/_index.tsv 里多出一行重复记录）。
+
+    dry_run=True 时只统计、不下载、不落盘。
     """
     items = fetch_all(cfg, "pulled")
     stats["listed2"] = len(items)
@@ -424,6 +437,9 @@ def pass2(cfg, local, stats, problems):
 
         if id_ not in local.local_files:
             # 本地缺文件 → **补下载**（免费的修复机制：本地误删 / 落盘失败）
+            if dry_run:
+                stats["would_repair"] += 1
+                continue
             dest = os.path.join(local.src_dir, id_ + ".md")
             try:
                 tmp, md, got = stage(cfg, local, id_)
@@ -447,6 +463,10 @@ def pass2(cfg, local, stats, problems):
 
         if same_tags(local.local_tags.get(id_), server_tags):
             stats["same2"] += 1
+            continue
+
+        if dry_run:
+            stats["would_retag"] += 1
             continue
 
         # 标签不一样 → 重下覆盖本地
@@ -513,7 +533,8 @@ def main(argv=None):
                     help="配置文件路径（默认：脚本同目录的 config.ini）")
     ap.add_argument("--repo", default=None,
                     help="仓库根目录（默认：脚本所在目录的上上级）")
-    ap.add_argument("--dry-run", action="store_true", help="只读，不写任何文件")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="只读：不下载、不落盘、不调 /pulled")
     args = ap.parse_args(argv)
 
     cfg = Config(args.config)
@@ -527,17 +548,22 @@ def main(argv=None):
     started = now_stamp()
     stats = {"listed": 0, "listed2": 0, "downloaded": 0, "skipped": 0,
              "reported": 0, "failed": 0, "bytes": 0, "repaired": 0,
-             "retagged": 0, "same2": 0}
+             "retagged": 0, "same2": 0,
+             "would_download": 0, "would_report": 0,
+             "would_repair": 0, "would_retag": 0}
     problems = []
 
     log("=== idea-pull 开始 %s ===" % started)
+    if args.dry_run:
+        log("    ** dry-run：只读，不下载、不落盘、不调 /pulled **")
     log("    服务器：%s" % cfg.base_url)
     log("    源目录：%s" % src_dir)
 
-    if not os.path.isdir(pull_dir):
-        os.makedirs(pull_dir, exist_ok=True)
-    if not args.dry_run and not os.path.isdir(src_dir):
-        os.makedirs(src_dir, exist_ok=True)
+    if not args.dry_run:
+        if not os.path.isdir(pull_dir):
+            os.makedirs(pull_dir, exist_ok=True)
+        if not os.path.isdir(src_dir):
+            os.makedirs(src_dir, exist_ok=True)
 
     local = Local(src_dir, tmp_dir)
     local.scan()
@@ -545,8 +571,8 @@ def main(argv=None):
 
     # 网络不通 → 立即退出，不调任何写接口（§10.6）
     try:
-        pass1(cfg, local, stats, problems)
-        pass2(cfg, local, stats, problems)
+        pass1(cfg, local, stats, problems, dry_run=args.dry_run)
+        pass2(cfg, local, stats, problems, dry_run=args.dry_run)
     except ApiError as e:
         if e.code == 0:
             log("!! 网络不通：%s" % e.message)
@@ -596,10 +622,18 @@ def main(argv=None):
             f.write("\n".join(body) + "\n")
 
     log("")
-    log("本次新增 %d 条，补下载 %d 条，标签更新 %d 条，跳过 %d 条"
-        % (stats["downloaded"], stats["repaired"], stats["retagged"], stats["skipped"]))
-    log("已报告 pulled %d 条，失败 %d 条" % (stats["reported"], stats["failed"]))
-    log("本地目录现有 %d 条（历史都在，K 通常远大于 N）" % len(local.local_files))
+    if args.dry_run:
+        log("[dry-run] 第 1 趟将下载 %d 条、将报告 pulled %d 条（同 sha256 跳过 %d 条）"
+            % (stats["would_download"], stats["would_report"], stats["skipped"]))
+        log("[dry-run] 第 2 趟将补下载 %d 条、将更新标签 %d 条（标签一致 %d 条）"
+            % (stats["would_repair"], stats["would_retag"], stats["same2"]))
+        log("[dry-run] 未写任何文件、未调用任何写接口；本地目录仍是 %d 条"
+            % len(local.local_files))
+    else:
+        log("本次新增 %d 条，补下载 %d 条，标签更新 %d 条，跳过 %d 条"
+            % (stats["downloaded"], stats["repaired"], stats["retagged"], stats["skipped"]))
+        log("已报告 pulled %d 条，失败 %d 条" % (stats["reported"], stats["failed"]))
+        log("本地目录现有 %d 条（历史都在，K 通常远大于 N）" % len(local.local_files))
     if problems:
         log("失败明细：")
         for ln in problems:
