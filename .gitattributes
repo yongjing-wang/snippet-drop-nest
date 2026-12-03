@@ -1,0 +1,40 @@
+# 行尾约定。这个仓库的东西要跑到 Linux 上，所以凡是被 bash / systemd / nginx
+# 读的文件，**必须是 LF**，绝不能被 core.autocrlf 转成 CRLF。
+#
+# 为什么不用 `* text=auto`：那样 Windows 上 checkout 出来就是 CRLF，
+# 而 deploy.sh 一旦带上 CRLF，bash 会报
+#   /bin/bash^M: bad interpreter
+# 或者在某些行尾处出现 `$'\r': command not found`，部署直接失败。
+
+# ── 必须在 Linux 上是 LF ──────────────────────────────────
+*.sh        text eol=lf
+*.service   text eol=lf
+*.conf      text eol=lf
+*.py        text eol=lf
+*.ini       text eol=lf
+*.txt       text eol=lf
+*.json      text eol=lf
+*.md        text eol=lf
+*.html      text eol=lf
+*.css       text eol=lf
+*.js        text eol=lf
+
+# ── PowerShell 脚本：CRLF + UTF-8 BOM ─────────────────────
+# Windows PowerShell 5.1 读**没有 BOM** 的 .ps1 时按 ANSI（GBK）解码，
+# 脚本里的中文注释会变成乱码并导致语法错误。
+# BOM 由文件本身带着（见 deploy/package-*.ps1），这里只固定行尾，
+# 并显式声明 working-tree-encoding 以免 git 对 BOM 做二次转换。
+*.ps1       text eol=crlf
+
+# ── 第三方压缩包，别碰 ────────────────────────────────────
+*.min.js    -text -eol
+*.woff2     binary
+*.png       binary
+*.jpg       binary
+*.whl       binary
+*.tar.gz    binary
+
+# ── 导出格式 ─────────────────────────────────────────────
+*.snap linguist-generated
+.gitattributes export-ignore
+.gitignore export-ignore

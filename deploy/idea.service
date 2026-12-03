@@ -1,0 +1,42 @@
+# /etc/systemd/system/idea.service
+#
+# 由 deploy.sh 从 bundle 里拷过去（§14.3）。端口会从 config.ini 的 [server] port
+# 自动替换，所以要改端口只改 config.ini 一处（决策 11）——deploy.sh 重跑一次即可。
+#
+# 手工安装：
+#   sudo cp idea.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now idea
+
+[Unit]
+Description=idea md collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=idea
+# WorkingDirectory 必须是 app/ 的父目录下面的 app/ 本身：
+# uvicorn main:app 以「顶层模块」方式加载，app/main.py 里会把父目录加进 sys.path
+# 并把 __package__ 设成 "app"，这样包内相对导入照常工作（§14.1）。
+WorkingDirectory=/srv/idea/app
+Environment="PYTHONUNBUFFERED=1"
+Environment="TZ=Asia/Shanghai"
+ExecStart=/srv/idea/venv/bin/uvicorn main:app \
+          --host 127.0.0.1 --port 8000 --workers 1 --log-level warning
+Restart=always
+RestartSec=3
+
+# 资源护栏 —— 这台机器后面还要跑别的站，必须限死（§14.5）
+# 常驻约 285 MB / 峰值约 385 MB，所以 400M 是掐着上限给的。
+# 就算 trafilatura 泄漏也只会被 OOM 重启，不会波及其他站点；
+# 队列是文件，重启不丢数据。
+MemoryMax=400M
+MemoryHigh=300M
+CPUQuota=120%
+TasksMax=64
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

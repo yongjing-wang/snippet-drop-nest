@@ -1,0 +1,41 @@
+# ── 凭据 / 本机配置（绝不进 git）────────────────────────────
+# app/config.ini 含 [auth] 明文密码，只用 app/config.example.ini
+app/config.ini
+config.ini
+
+# ── 运行期数据（目录树 = 状态，不进 git）────────────────────
+data/
+logs/
+*.log
+
+# ── 部署产物（可由脚本重新生成，不进 git）────────────────────
+# 由 deploy/package-wheels.ps1 生成
+deploy/wheels/
+# 由 deploy/package-bundle.ps1 生成
+bundle/
+*.tar.gz
+
+# ── 测试临时物 ────────────────────────────────────────────
+test/.browser_env/
+test/shots/
+# 一次性调试脚本
+test/_*.py
+test/_*_out.txt
+test/_*.txt
+# ⚠️ test/_blocks/ **不是**垃圾 —— qa_race_extra.py 依赖它做 BUG-5 竞态验收，
+#    删了那个脚本会 FileNotFoundError（见 test/ISSUES.md §九 的教训）。
+#    上面几条只匹配 .py / .txt，不会碰到 _blocks/ 下的 .js 片段。
+
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# ── 编辑器 / 系统 ─────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

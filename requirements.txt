@@ -1,0 +1,11 @@
+# 4 个直接依赖（方案 §14.2）——其余全部标准库。
+# ⚠️ 离线安装必须用 `pip install -r requirements.txt`（会把整条传递依赖链一起算），
+#    裸包名 + `--no-deps` 在离线场景必失败（§14.7.1）。
+#
+# trafilatura 的下界不能随手写：SSRF_PROTECTION 是 2.3.0 才引入的，
+# 更早的版本写这个参数会抛 TypeError，防护直接失效（§14.2）。
+
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+trafilatura>=2.3,<3
+python-multipart==0.0.*

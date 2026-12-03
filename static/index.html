@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#faf9f7">
+<title>idea · 采集站</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%234f46e5'/><path d='M7 14l3 3 7-7' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+</head>
+<body>
+
+<!-- ===== SVG 图标库（symbol 引用） ===== -->
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13.5h7L11 22l8.5-11.5h-7L13 2z"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0114.8-3.4L23 10M1 14l4.7 4.4A9 9 0 0020.5 15"/></symbol>
+  <symbol id="i-tags" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L2 12V2h10l8.6 8.6a2 2 0 010 2.8z"/><circle cx="7" cy="7" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></symbol>
+  <symbol id="i-chevron-l" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="i-chevron-r" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.5L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.5A2 2 0 0016.8 4H7.2a2 2 0 00-1.7 1.5z"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 014 4v14a3 3 0 00-3-3H2zM22 3h-6a4 4 0 00-4 4v14a3 3 0 013-3h7z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+</svg>
+
+<div class="app">
+
+  <!-- ============ 左栏 ============ -->
+  <aside class="sidebar">
+    <!-- 品牌 -->
+    <header class="brand">
+      <div class="brand-logo"><svg><use href="#i-bolt"/></svg></div>
+      <div>
+        <div class="brand-name">idea</div>
+        <div class="brand-sub">采集站</div>
+      </div>
+    </header>
+
+    <!-- 提交框 -->
+    <section class="submit-box">
+      <div class="submit-head">
+        <svg><use href="#i-link"/></svg>
+        <span class="label">粘贴链接</span>
+      </div>
+      <div class="submit-field">
+        <textarea id="submit-urls"
+                  placeholder="一行一个 URL&#10;https://www.doubao.com/thread/...&#10;https://chat.deepseek.com/share/..."></textarea>
+      </div>
+      <div class="submit-row">
+        <button id="submit-btn" class="btn btn-primary">
+          <svg><use href="#i-send"/></svg>提交
+        </button>
+        <span id="submit-tip" class="tip"></span>
+      </div>
+    </section>
+
+    <!-- 工具栏 -->
+    <div class="toolbar">
+      <div class="segmented" id="filter-tabs">
+        <button class="seg active" data-state="">全部</button>
+        <button class="seg" data-state="done">待拉取</button>
+        <button class="seg" data-state="pulled">已拉走</button>
+        <button class="seg" data-state="failed">失败</button>
+      </div>
+      <div class="toolbar-right">
+        <span id="list-count" class="count">0</span>
+        <button id="refresh-btn" class="btn btn-ghost btn-icon" title="刷新">
+          <svg><use href="#i-refresh"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 列表 -->
+    <div class="list-wrap">
+      <ul id="list" class="list"></ul>
+      <div id="list-empty" class="list-empty" hidden>
+        <svg><use href="#i-inbox"/></svg>
+        <div class="empty-title">这里还什么都没有</div>
+        <div class="empty-sub">在上方粘贴一个链接试试</div>
+      </div>
+      <div id="list-loading" class="list-loading" hidden>
+        <div class="spinner"></div>加载中…
+      </div>
+    </div>
+
+    <!-- 分页 -->
+    <div class="pager">
+      <button id="prev-btn" class="btn btn-ghost btn-icon" disabled><svg><use href="#i-chevron-l"/></svg></button>
+      <span id="pager-info">第 1/1 页 · 共 0</span>
+      <button id="next-btn" class="btn btn-ghost btn-icon" disabled><svg><use href="#i-chevron-r"/></svg></button>
+    </div>
+  </aside>
+
+  <!-- 拖拽分隔条 -->
+  <div class="resizer" id="resizer" title="拖动调整宽度"></div>
+
+  <!-- ============ 右栏：阅读区 ============ -->
+  <main class="viewer">
+    <div id="viewer-empty" class="viewer-empty">
+      <svg><use href="#i-book"/></svg>
+      <p>点左侧任意条目开始阅读</p>
+    </div>
+
+    <div id="viewer" hidden>
+      <div class="viewer-inner">
+        <article class="paper">
+          <div class="paper-head">
+            <div class="ph-left">
+              <div class="site-avatar sm" id="view-avatar">?</div>
+              <span class="src" id="view-src"><span id="view-src-text"></span></span>
+            </div>
+            <div class="view-actions">
+              <div class="segmented viewmode" id="viewmode">
+                <button class="seg active" data-mode="read" title="阅读模式"><svg><use href="#i-eye"/></svg>阅读</button>
+                <button class="seg" data-mode="source" title="源码模式"><svg><use href="#i-code"/></svg>源码</button>
+              </div>
+              <button class="vbtn" id="view-copy" title="复制 Markdown 源码"><svg><use href="#i-copy"/></svg></button>
+              <a class="ph-btn open" id="view-open" href="#" target="_blank" rel="noopener noreferrer"><svg><use href="#i-external"/></svg>原文</a>
+              <a class="ph-btn primary" id="view-dl" href="#" download><svg><use href="#i-dl"/></svg>下载</a>
+            </div>
+            <div class="read-progress"><div id="read-progress"></div></div>
+          </div>
+          <div class="paper-body">
+            <h1 class="view-title" id="view-title"></h1>
+            <div class="view-meta" id="view-meta"></div>
+            <div class="view-content prose" id="view-content"></div>
+            <footer class="paper-foot">
+              <div class="pf-divider"></div>
+              <div class="pf-actions">
+                <a class="ph-btn open" id="view-open2" href="#" target="_blank" rel="noopener noreferrer"><svg><use href="#i-external"/></svg>打开原文</a>
+                <a class="ph-btn" id="view-dl2" href="#" download><svg><use href="#i-dl"/></svg>下载 md</a>
+                <button class="ph-btn" id="view-copy2" type="button"><svg><use href="#i-copy"/></svg>复制源码</button>
+              </div>
+            </footer>
+          </div>
+        </article>
+      </div>
+    </div>
+    <button id="to-top" class="to-top" title="回到顶部" aria-label="回到顶部"><svg><use href="#i-arrow-up"/></svg></button>
+  </main>
+</div>
+
+<!-- ============ 标签编辑弹层 ============ -->
+<div id="tag-modal" class="modal" hidden>
+  <div class="modal-card">
+    <h3>编辑标签</h3>
+    <p class="modal-hint" id="tag-modal-hint">逗号分隔多个标签；清空保存 = 清空标签（允许为空）。</p>
+    <input type="text" id="tag-input" class="input" placeholder="AI, 编程, 设计">
+    <div class="modal-row">
+      <button id="tag-cancel" class="btn btn-ghost">取消</button>
+      <button id="tag-save" class="btn btn-primary"><svg><use href="#i-check"/></svg>保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="./marked.min.js"></script>
+<script src="./purify.min.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
