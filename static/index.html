@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#faf9f7">
 <title>idea · 采集站</title>
-<link rel="stylesheet" href="./app.css">
+<link rel="stylesheet" href="./app.css?v=23">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%234f46e5'/><path d='M7 14l3 3 7-7' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
 <body>
@@ -32,6 +32,8 @@
   <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></symbol>
   <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-check-square" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></symbol>
 </svg>
 
 <div class="app">
@@ -58,7 +60,7 @@
                   placeholder="一行一个 URL&#10;https://www.doubao.com/thread/...&#10;https://chat.deepseek.com/share/..."></textarea>
       </div>
       <div class="submit-row">
-        <button id="submit-btn" class="btn btn-primary">
+        <button id="submit-btn" type="button" class="btn btn-primary">
           <svg><use href="#i-send"/></svg>提交
         </button>
         <span id="submit-tip" class="tip"></span>
@@ -70,14 +72,30 @@
       <div class="segmented" id="filter-tabs">
         <button class="seg active" data-state="">全部</button>
         <button class="seg" data-state="done">待拉取</button>
-        <button class="seg" data-state="pulled">已拉走</button>
+        <button class="seg" data-state="pulled">已拉取</button>
         <button class="seg" data-state="failed">失败</button>
       </div>
       <div class="toolbar-right">
         <span id="list-count" class="count">0</span>
+        <button id="batch-btn" class="btn btn-ghost btn-icon" title="批量删除">
+          <svg><use href="#i-check-square"/></svg>
+        </button>
+        <button id="trash-btn" class="btn btn-ghost btn-icon" title="回收站">
+          <svg><use href="#i-trash"/></svg>
+        </button>
         <button id="refresh-btn" class="btn btn-ghost btn-icon" title="刷新">
           <svg><use href="#i-refresh"/></svg>
         </button>
+      </div>
+    </div>
+
+    <!-- 批量操作条 -->
+    <div id="batch-bar" class="batch-bar" hidden>
+      <label class="batch-all"><input type="checkbox" id="batch-all"> 全选</label>
+      <span id="batch-count" class="batch-count">已选 0 项</span>
+      <div class="batch-actions">
+        <button id="batch-delete" class="btn btn-sm danger" type="button" disabled>移入回收站</button>
+        <button id="batch-cancel" class="btn btn-sm" type="button">取消</button>
       </div>
     </div>
 
@@ -114,6 +132,11 @@
 
     <div id="viewer" hidden>
       <div class="viewer-inner">
+        <nav id="toc" class="toc" aria-label="文档目录">
+          <div class="toc-head"><span>目录</span></div>
+          <ul id="toc-list" class="toc-list"></ul>
+        </nav>
+        <div class="toc-resizer" id="toc-resizer" title="拖动调整目录宽度（双击收起/展开）"></div>
         <article class="paper">
           <div class="paper-head">
             <div class="ph-left">
@@ -164,8 +187,39 @@
   </div>
 </div>
 
+<!-- ============ 回收站弹层 ============ -->
+<div id="trash-modal" class="modal" hidden>
+  <div class="modal-card modal-card-wide trash-card">
+    <div class="trash-head">
+      <h3><svg class="trash-ico"><use href="#i-trash"/></svg>回收站</h3>
+      <button id="trash-close" class="vbtn" type="button" title="关闭"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <p class="modal-hint" id="trash-hint">删除的条目先放在这里，<b>30 天</b>后自动彻底删除。在这里删除 = 真的删正文，无法恢复。</p>
+    <div id="trash-batch" class="trash-batch">
+      <label class="batch-all"><input type="checkbox" id="trash-all"> 全选</label>
+      <span id="trash-count" class="batch-count">已选 0 项</span>
+      <div class="batch-actions">
+        <button id="trash-restore-sel" class="btn btn-sm" type="button" disabled>批量恢复</button>
+        <button id="trash-purge-sel" class="btn btn-sm danger" type="button" disabled>彻底删除</button>
+      </div>
+    </div>
+    <div id="trash-list" class="trash-list"></div>
+    <div id="trash-empty" class="trash-empty" hidden>
+      <svg><use href="#i-trash"/></svg>
+      <div>回收站是空的</div>
+    </div>
+    <div class="modal-row trash-row">
+      <button id="trash-empty-btn" class="btn btn-ghost danger-text" type="button">清空回收站</button>
+      <button id="trash-close2" class="btn btn-primary" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
 <script src="./marked.min.js"></script>
 <script src="./purify.min.js"></script>
-<script src="./app.js"></script>
+<!-- 目录开关：body 直属（视口定位，避免 container-type 改变包含块） -->
+<button id="toc-toggle" class="toc-toggle" title="收起/展开目录" aria-label="收起或展开目录"><svg><use href="#i-chevron-l"/></svg></button>
+
+<script src="./app.js?v=23"></script>
 </body>
 </html>

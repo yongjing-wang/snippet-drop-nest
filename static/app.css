@@ -56,9 +56,12 @@
   --shadow-md: 0 4px 12px rgba(28,25,23,.07);
   --shadow-lg: 0 16px 40px rgba(28,25,23,.14);
 
-  --sidebar-w: 384px;
-  --sidebar-min: 280px;
-  --sidebar-max: 560px;
+  /* 侧栏宽度：默认固定 430px；可拖动，上限 = 2/3 视口
+   * （app.js 的 clamp()/maxW() 用 window.innerWidth*2/3，两处口径一致）。
+   * 下限 240px：窄窗口下不让阅读区被挤没。 */
+  --sidebar-max: 66.6667vw;
+  --sidebar-w: 430px;
+  --sidebar-min: 240px;
 }
 
 /* —— 暗色模式 —— */
@@ -163,6 +166,10 @@ button,input,textarea{font-family:inherit;color:inherit}
   background:var(--bg);
   background-image:radial-gradient(circle at 1px 1px,rgba(28,25,23,.025) 1px,transparent 0);
   background-size:24px 24px;
+  /* 容器查询基准：TOC 的显隐要看**阅读区实际宽度**，不能看视口宽度。
+     侧栏可拖（280~560px），同一个视口下阅读区宽度能差 280px；
+     侧栏拉宽后若还按视口宽度显示目录，正文会被挤到只剩 251px。 */
+  container-type:inline-size;container-name:reader;
 }
 @media (prefers-color-scheme:dark){
   .viewer{background-image:radial-gradient(circle at 1px 1px,rgba(255,255,255,.02) 1px,transparent 0)}
@@ -193,13 +200,18 @@ button,input,textarea{font-family:inherit;color:inherit}
   background:var(--bg-subtle);transition:border-color .15s,background .15s,box-shadow .15s;
 }
 .submit-field:focus-within{border-color:var(--accent);background:var(--bg-elevated);box-shadow:0 0 0 3px var(--accent-soft)}
+/* 高度：12px × 1.6 = 19.2px/行，上下 padding 共 18px。
+   要让三行 placeholder **完整**显示，需要 18 + 3×19.2 = 75.6px，
+   所以 min-height 取 78px（留 2.4px 余量；旧值 40px 只显示 1 行，
+   占位示例被裁掉，用户看不出「一行一条 URL」）。
+   聚焦 96px ≈ 4 行；max-height 放宽到 220px，配合 resize:vertical 可手动拖大。 */
 #submit-urls{
   width:100%;border:none;background:transparent;resize:vertical;
   padding:9px 12px;font-family:var(--font-mono);font-size:12px;line-height:1.6;
-  color:var(--text);outline:none;min-height:40px;max-height:140px;
+  color:var(--text);outline:none;min-height:78px;max-height:220px;
   transition:min-height .15s;
 }
-.submit-field:focus-within #submit-urls{min-height:74px}
+.submit-field:focus-within #submit-urls{min-height:96px}
 #submit-urls::placeholder{color:var(--text-quaternary)}
 .submit-row{display:flex;align-items:center;gap:10px;margin-top:10px}
 
@@ -244,6 +256,27 @@ button,input,textarea{font-family:inherit;color:inherit}
 .seg.active{background:var(--bg-elevated);color:var(--text);box-shadow:var(--shadow-xs)}
 .toolbar-right{display:flex;align-items:center;gap:6px}
 .count{font-size:12px;color:var(--text-tertiary);font-variant-numeric:tabular-nums;margin-right:4px}
+.btn.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-soft-hover)}
+
+/* ===== 批量选择 ===== */
+.batch-bar{
+  display:flex;align-items:center;gap:10px;padding:8px 16px;
+  border-bottom:1px solid var(--border);background:var(--accent-soft);
+  font-size:12px;
+}
+.batch-all{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text-secondary);user-select:none}
+.batch-all input{width:14px;height:14px;accent-color:var(--accent);cursor:pointer}
+.batch-count{color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.batch-actions{margin-left:auto;display:flex;gap:6px}
+.item-check{flex:none;display:inline-flex;align-items:flex-start;padding-top:2px}
+.item-check input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;margin:0}
+body.batch-mode .item .title-edit,
+body.batch-mode .item .edit-btn,
+body.batch-mode .item .act-btn,
+body.batch-mode .item .fail-actions{display:none}
+body.batch-mode .item{cursor:default}
+body.batch-mode .item.selected{background:var(--accent-soft);border-color:var(--accent-soft-hover)}
+body.batch-mode .item.selected:hover{background:var(--accent-soft)}
 
 /* ===== 列表 ===== */
 .list-wrap{flex:1;overflow-y:auto;position:relative;padding:8px 12px 8px}
@@ -370,8 +403,96 @@ button,input,textarea{font-family:inherit;color:inherit}
   background:var(--bg-elevated);
 }
 
-/* ===== 正文阅读区 ===== */
-.viewer-inner{max-width:760px;margin:0 auto;padding:40px 56px 120px}
+/* ===== 正文阅读区（flex：目录 | 目录拖拽条 | 纸张） ===== */
+:root{--toc-w:212px}
+.viewer-inner{
+  display:flex;align-items:flex-start;justify-content:center;
+  gap:0;max-width:780px;margin:0 auto;padding:40px 56px 120px;
+  transition:max-width .3s ease;
+}
+.viewer-inner.has-toc{max-width:1100px}
+body.toc-hidden .viewer-inner.has-toc{max-width:780px}
+
+/* 文档目录（TOC） */
+.toc{
+  display:none;flex:0 0 var(--toc-w);width:var(--toc-w);min-width:0;
+  position:sticky;top:22px;align-self:flex-start;
+  max-height:calc(100vh - 60px);overflow:auto;
+  padding:10px 8px 14px 0;
+  transition:flex-basis .26s ease, width .26s ease, opacity .2s ease, transform .26s ease, padding .26s ease;
+}
+.viewer-inner.has-toc .toc{display:block}
+body.toc-hidden .viewer-inner.has-toc .toc{
+  flex-basis:0;width:0;opacity:0;transform:translateX(-12px);
+  padding-left:0;padding-right:0;overflow:hidden;pointer-events:none;
+}
+.toc-head{
+  display:flex;align-items:center;
+  padding:0 0 8px 12px;font-size:11px;font-weight:600;
+  color:var(--text-tertiary);letter-spacing:.08em;text-transform:uppercase;
+}
+.toc-list{list-style:none;margin:0;padding:0}
+.toc-list li{position:relative}
+.toc-list a{
+  display:block;padding:5px 10px;border-left:2px solid transparent;
+  color:var(--text-secondary);text-decoration:none;font-size:12.5px;line-height:1.45;
+  border-radius:0 5px 5px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  transition:background .1s,color .1s,border-color .1s,padding-left .12s;
+}
+.toc-list a:hover{background:var(--bg-hover);color:var(--text)}
+.toc-list a.active{
+  border-left-color:var(--accent);color:var(--accent);
+  background:var(--accent-soft);font-weight:600;
+}
+
+/* 目录 / 纸张 之间的拖拽条 + 中间的展开/收起按钮 */
+.toc-resizer{
+  display:none;flex:0 0 16px;width:16px;
+  height:calc(100vh - 48px);align-self:flex-start;
+  position:sticky;top:24px;cursor:col-resize;z-index:6;
+}
+.viewer-inner.has-toc .toc-resizer{display:block}
+.toc-resizer::before{
+  content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;
+  transform:translateX(-50%);border-radius:2px;background:var(--border);
+  transition:background .15s;
+}
+.toc-resizer:hover::before,.toc-resizer.dragging::before{background:var(--accent)}
+.toc-toggle{
+  position:fixed;top:50%;left:0;transform:translate(-50%,-50%);
+  display:none;align-items:center;justify-content:center;
+  width:26px;height:32px;
+  border:1px solid var(--border);border-radius:7px;
+  background:var(--bg-elevated);color:var(--text-tertiary);
+  cursor:pointer;box-shadow:var(--shadow-sm);z-index:30;
+  opacity:0;pointer-events:none;
+  transition:opacity .14s,color .12s,border-color .12s,background .12s;
+}
+/* 悬浮拖拽条（.show）/ 拖动中 / 目录已收起 → 显示箭头 */
+.toc-toggle.show,
+body.toc-hidden .toc-toggle{opacity:1;display:flex;pointer-events:auto}
+.toc-toggle.show{display:flex}
+.toc-toggle:hover{color:var(--accent);border-color:var(--accent);background:var(--bg-hover)}
+.toc-toggle svg{width:14px;height:14px;transition:transform .26s ease}
+body.toc-hidden .toc-toggle svg{transform:rotate(180deg)}
+
+/* 拖动期间关闭过渡（否则宽高过渡追不上鼠标，橡皮筋） */
+html.resizing .toc,
+html.resizing .viewer-inner,
+html.resizing .paper{transition:none !important}
+html.resizing{cursor:col-resize}
+html.resizing *{user-select:none !important}
+
+.paper{flex:1 1 auto;min-width:0;max-width:760px;margin:0 auto}
+
+/* 跳转后短暂高亮目标标题 */
+.prose .toc-flash{border-radius:5px;animation:headingFlash 1.4s ease}
+@keyframes headingFlash{
+  0%   {background-color:var(--accent-soft);box-shadow:0 0 0 8px var(--accent-soft)}
+  60%  {background-color:var(--accent-soft);box-shadow:0 0 0 8px var(--accent-soft)}
+  100% {background-color:transparent;box-shadow:0 0 0 8px transparent}
+}
+
 
 .viewer-empty{
   height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -554,6 +675,48 @@ button,input,textarea{font-family:inherit;color:inherit}
 }
 .tw-errors li{margin:3px 0}
 
+/* ===== 回收站弹层 ===== */
+.trash-card{display:flex;flex-direction:column;max-height:min(78vh,720px)}
+.trash-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+.trash-head h3{display:flex;align-items:center;gap:8px;margin:0}
+.trash-ico{width:18px;height:18px;color:var(--text-secondary)}
+.trash-batch{
+  display:flex;align-items:center;gap:10px;padding:8px 10px;margin:4px 0 6px;
+  border:1px solid var(--border);border-radius:var(--r);background:var(--bg-subtle);font-size:12px;
+}
+.trash-check{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;flex:none;margin:0}
+.trash-item.selected{background:var(--accent-soft);border-color:var(--accent-soft-hover)}
+.trash-list{
+  flex:1;overflow-y:auto;margin:6px -6px 0;padding:0 6px;
+  display:flex;flex-direction:column;gap:6px;min-height:120px;
+}
+.trash-item{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;
+  border:1px solid var(--border);border-radius:var(--r);background:var(--bg-elevated);
+}
+.trash-item.busy{opacity:.55;pointer-events:none}
+.trash-body{flex:1;min-width:0}
+.trash-title{
+  font-size:13px;font-weight:550;color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.trash-meta{
+  font-size:11px;color:var(--text-tertiary);margin-top:3px;
+  font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.trash-actions{display:flex;gap:6px;flex:none}
+.btn-sm{height:28px;padding:0 10px;font-size:12px}
+.btn-sm.danger{color:var(--danger);border-color:var(--border-strong)}
+.btn-sm.danger:hover{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}
+.danger-text{color:var(--danger)}
+.danger-text:hover{background:var(--danger-soft);color:var(--danger)}
+.trash-empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:8px;color:var(--text-tertiary);font-size:13px;padding:36px 0;
+}
+.trash-empty svg{width:36px;height:36px;opacity:.4}
+.trash-row{justify-content:space-between;flex:none}
+
 /* ===== 阅读 / 源码切换 + 复制 ===== */
 .viewmode{height:26px}
 .viewmode .seg{
@@ -612,6 +775,29 @@ button,input,textarea{font-family:inherit;color:inherit}
 .to-top svg{width:18px;height:18px}
 
 /* ===== 响应式 ===== */
+/* TOC 目录的显隐：**按阅读区实际宽度**判定（容器查询），不看视口宽度。
+   侧栏可拖 280~560px，同一视口下阅读区宽度能差 280px；
+   按视口判断会导致「侧栏拉宽 → 阅读区变窄 → 目录还在 → 正文被挤到 251px」。
+   阈值 900px 的来历（正文列宽 = 阅读区 - 462）：
+     462 = viewer-inner padding 112 + 目录 212 + gap 26 + 正文 padding 112
+     阅读区 >= 900 → 正文 >= 438px，中文正文可读；
+     1440 视口（阅读区 875）隐藏目录、1600 视口（阅读区 1035）显示目录。 */
+@container reader (max-width:900px){
+  .viewer-inner.has-toc{max-width:780px}
+  /* flex 布局下，目录必须真正压到 0 宽 —— 只 display:none 不够，
+     因为 .toc 有 flex:0 0 212px 的基准宽度占位。 */
+  .viewer-inner.has-toc .toc{
+    display:none;flex-basis:0;width:0;opacity:0;
+    padding-left:0;padding-right:0;overflow:hidden;pointer-events:none;
+  }
+  .viewer-inner.has-toc .toc-resizer{display:none}
+  #toc-toggle{display:none !important}
+  /* 空间紧张时收窄正文容器与正文的内边距，把像素还给正文。
+     默认 padding 56px 一侧，两侧共 224px，在窄阅读区里占比过高。 */
+  .viewer-inner{padding:32px 32px 100px}
+  .paper-body{padding:32px 32px 44px}
+  .paper-head{padding:12px 20px}
+}
 @media (max-width:860px){
   :root{--sidebar-w:320px}
   .viewer-inner{padding:24px 20px 80px}

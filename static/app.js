@@ -11,6 +11,7 @@
 const API = {
   links:    "/api/links",
   items:    "/api/items",
+  trash:    "/api/trash",
 };
 const PAGE_SIZE = 200;   // §9.2 / §7.2
 
@@ -64,6 +65,12 @@ const state = {
   editingVal: "",
   // 列表重绘中。为 true 时忽略 title-input 的 blur —— 见 startTitleEdit 注释。
   redrawing: false,
+  // 批量选择模式：列表每项前出现勾选框，选中的可批量移入回收站。
+  batchMode: false,
+  selected: new Set(),
+  // 回收站弹层里的批量选择
+  trashItems: [],
+  trashSelected: new Set(),
 };
 
 /* ---------- 工具 ---------- */
@@ -132,7 +139,10 @@ async function submitLinks() {
     showTip(tip, "一次最多 20 条", "err");
     return;
   }
-  $("#submit-btn").disabled = true;
+  const btn = $("#submit-btn");
+  const original = ta.value;
+  btn.disabled = true;
+  ta.value = "";                 // 立刻清空：点了就有反馈
   showTip(tip, "提交中…");
   try {
     const r = await api(API.links, {
@@ -143,16 +153,19 @@ async function submitLinks() {
     const dup = (r.duplicated || []).length;
     const rej = (r.rejected || []).length;
     const parts = [];
-    if (acc) parts.push(`已加入 ${acc}`);
+    if (acc) parts.push(`已提交 ${acc}`);
     if (dup) parts.push(`重复 ${dup}`);
     if (rej) parts.push(`拒绝 ${rej}`);
-    ta.value = "";
-    showTip(tip, parts.join(" · ") || "完成", "ok");
-    setTimeout(loadList, 800);
+    showTip(tip, parts.join(" · ") || "已提交", "ok");
+    // 立即刷新 + 两次补刷（worker 3s 轮询，队列→done 有延迟）
+    loadList();
+    setTimeout(loadList, 1500);
+    setTimeout(loadList, 4000);
   } catch (e) {
-    showTip(tip, e.message, "err");
+    ta.value = original;        // 失败恢复，别丢用户粘贴的内容
+    showTip(tip, "提交失败：" + e.message, "err");
   } finally {
-    $("#submit-btn").disabled = false;
+    btn.disabled = false;
   }
 }
 
@@ -195,8 +208,14 @@ async function loadList() {
     if (mySeq !== loadSeq) return;
     state.items = r.items || [];
     state.total = r.total || 0;
+    // 批量模式下：只保留仍在当前页的勾选（翻页/筛选后旧选择清掉）
+    if (state.batchMode) {
+      const visible = new Set(state.items.map(x => x.id));
+      state.selected = new Set([...state.selected].filter(id => visible.has(id)));
+    }
     renderList();
     renderPager();
+    updateBatchBar();
     // 深链：#id=<itemId> 自动打开该条（便于分享/刷新后恢复阅读）
     if (!state.deepLinked) {
       const m = location.hash.match(/^#id=(.+)$/);
@@ -265,6 +284,12 @@ function renderListInner() {
   $$(".item", ul).forEach(el => {
     const id = el.dataset.id;
     el.addEventListener("click", e => {
+      if (state.batchMode) {
+        // 批量模式：点整行 = 切换勾选（外链不跳转，避免误开新标签）
+        if (e.target.closest(".item-link")) e.preventDefault();
+        toggleSelect(id);
+        return;
+      }
       if (e.target.closest(".edit-btn")) return;
       if (e.target.closest(".title-edit")) return;   // 标题铅笔：进入编辑
       if (e.target.closest(".title-input")) return;  // 编辑框内的点击不触发打开
@@ -283,11 +308,12 @@ function renderListInner() {
       e.stopPropagation();
       openTagModal(id);
     });
-    const actBtn = $(".act-btn", el);
-    if (actBtn) actBtn.addEventListener("click", e => {
-      e.stopPropagation();
-      if (actBtn.dataset.act === "retry") retryItem(id, el);
-      else deleteItem(id, el);
+    $$(".act-btn", el).forEach(actBtn => {
+      actBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        if (actBtn.dataset.act === "retry") retryItem(id, el);
+        else deleteItem(id, el);
+      });
     });
   });
   if (state.activeId) {
@@ -322,8 +348,9 @@ function renderItem(it) {
   if (isPulled) cls.push("pulled");
   if (isFailed) cls.push("failed");
   if (it.id === state.activeId) cls.push("active");
+  if (state.batchMode && state.selected.has(it.id)) cls.push("selected");
 
-  const badge = isPulled ? '<span class="badge pulled">已拉走</span>'
+  const badge = isPulled ? '<span class="badge pulled">已拉取</span>'
               : isFailed  ? '<span class="badge failed">失败</span>'
               : '<span class="badge done">待拉取</span>';
 
@@ -332,10 +359,13 @@ function renderItem(it) {
   // 失败条目：不能改标签（没有正文可打标），给【重试】【删除】
   const editChip = isFailed ? "" :
     `<span class="chip edit-btn" title="编辑标签"><svg><use href="#i-edit"/></svg></span>`;
+  // 正常条目：给【删除】（失败条目已在 failActions 里带删除，避免重复）
+  const deleteChip = isFailed ? "" :
+    `<span class="chip act-btn danger" data-act="delete" title="移入回收站（30 天后自动清理）"><svg><use href="#i-trash"/></svg></span>`;
   const failActions = isFailed ?
     `<span class="fail-actions">
        <span class="chip act-btn" data-act="retry" title="重新抓取（移回队列）"><svg><use href="#i-refresh"/></svg>重试</span>
-       <span class="chip act-btn danger" data-act="delete" title="删除这条失败记录"><svg><use href="#i-trash"/></svg>删除</span>
+       <span class="chip act-btn danger" data-act="delete" title="移入回收站（30 天后自动清理）"><svg><use href="#i-trash"/></svg>删除</span>
      </span>` : "";
 
   const titleText = isFailed
@@ -357,6 +387,7 @@ function renderItem(it) {
 
   return `
     <li class="${cls.join(" ")}" data-id="${esc(it.id)}">
+      ${state.batchMode ? `<span class="item-check"><input type="checkbox" ${state.selected.has(it.id) ? "checked" : ""} aria-label="选择这条"></span>` : ""}
       <div class="site-avatar" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>
       <div class="item-body">
         <div class="item-title-row">
@@ -370,6 +401,7 @@ function renderItem(it) {
         <div class="item-tags">
           ${tags}
           ${editChip}
+          ${deleteChip}
           ${failActions}
           ${words ? `<span class="item-words">${words}</span>` : ""}
         </div>
@@ -466,9 +498,11 @@ function setViewMode(mode) {
   $$("#viewmode .seg").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
   const c = $("#view-content");
   if (!c) return;
+  const inner = $(".viewer-inner");
   if (mode === "source") {
     c.className = "view-content md-source-wrap";
     c.innerHTML = `<pre class="md-source"><code>${esc(state.currentBody || "")}</code></pre>`;
+    if (inner) inner.classList.remove("has-toc");   // 源码模式无目录
   } else {
     c.className = "view-content prose";
     let html;
@@ -480,11 +514,185 @@ function setViewMode(mode) {
     c.innerHTML = html;
     // AI 对话角色标题特殊处理（适配器产出 ## 我 / ## AI，§6.6.5）
     decorateRoles(c);
+    buildToc();
   }
   updateProgress();
 }
 
-/* 阅读进度条 */
+/* 从正文标题生成目录（TOC）。< 2 个标题不显示。 */
+function buildToc() {
+  const nav = $("#toc"), list = $("#toc-list"), content = $("#view-content"), inner = $(".viewer-inner");
+  if (!nav || !list || !content || !inner) return;
+  list.innerHTML = "";
+  const heads = [...content.querySelectorAll("h1,h2,h3")]
+    .filter(h => !h.classList.contains("role"));   // 排除 AI 对话的 我/AI 角色标题
+  if (heads.length < 2) { inner.classList.remove("has-toc"); return; }
+  inner.classList.add("has-toc");
+  placeTocToggle();   // 同步定位（强制布局，确保拖拽条已有宽度）
+
+  const minLvl = Math.min(...heads.map(h => +h.tagName[1]));
+  const used = new Set();
+  heads.forEach((h, i) => {
+    const text = (h.textContent || "").trim();
+    let slug = text.replace(/\s+/g, "-").replace(/[^\w\u4e00-\u9fff-]/g, "").slice(0, 48) || ("h" + i);
+    let id = "toc-" + slug, n = 1;
+    while (used.has(id)) id = "toc-" + slug + "-" + (n++);
+    used.add(id);
+    h.id = id;
+
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.textContent = text;
+    a.href = "#" + id;
+    a.dataset.target = id;
+    a.style.paddingLeft = (10 + (+h.tagName[1] - minLvl) * 13) + "px";
+    a.addEventListener("click", ev => { ev.preventDefault(); scrollToHeading(h); });
+    li.appendChild(a);
+    list.appendChild(li);
+  });
+  applyTocHidden();
+}
+
+/* 跳到标题（滚 .viewer，留出吸顶头部高度）+ 短暂高亮目标 */
+function scrollToHeading(h) {
+  const v = $(".viewer");
+  if (!v) return;
+  const top = h.getBoundingClientRect().top - v.getBoundingClientRect().top + v.scrollTop - 72;
+  v.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  // 重播高亮动画（先移除再加，强制回流）
+  h.classList.remove("toc-flash");
+  void h.offsetWidth;
+  h.classList.add("toc-flash");
+  clearTimeout(h._flashT);
+  h._flashT = setTimeout(() => h.classList.remove("toc-flash"), 1500);
+}
+
+/* 应用目录显隐偏好 */
+function applyTocHidden() {
+  const hidden = localStorage.getItem("idea:toc-hidden") === "1";
+  document.body.classList.toggle("toc-hidden", hidden);
+}
+
+/* 目录 / 正文 之间的拖拽条：调整目录宽度（150~420px，双击复位 212）
+   做法同 Split.js：pointer 事件 + rAF 节流；拖动期间给 <html> 加 .resizing
+   关闭过渡，否则每帧都从旧宽过渡到新宽，跟不上鼠标（橡皮筋）。 */
+function bindTocResizer() {
+  const rs = $("#toc-resizer");
+  const root = document.documentElement;
+  if (!rs) return;
+
+  try {
+    const saved = localStorage.getItem("idea:toc-w");
+    const n = saved ? parseInt(saved, 10) : NaN;
+    if (Number.isFinite(n) && n >= 150 && n <= 420) {
+      root.style.setProperty("--toc-w", n + "px");
+    } else {
+      root.style.setProperty("--toc-w", "212px");
+    }
+  } catch (_) {
+    root.style.setProperty("--toc-w", "212px");
+  }
+
+  const clamp = (w) => {
+    const min = 150;
+    const max = Math.max(min, Math.min(420, Math.floor(window.innerWidth * 0.28)));
+    return Math.max(min, Math.min(max, w));
+  };
+  let left = 0, raf = 0, pending = null, pid = null;
+
+  const apply = (w) => {
+    root.style.setProperty("--toc-w", clamp(w) + "px");
+  };
+  const flush = () => {
+    raf = 0;
+    if (pending == null) return;
+    apply(pending);
+    try { localStorage.setItem("idea:toc-w", clamp(pending) + "px"); } catch (_) {}
+    pending = null;
+    placeTocToggle();
+  };
+
+  rs.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#toc-toggle")) return;   // 点中间按钮不启动拖拽
+    e.preventDefault();
+    const toc = $("#toc");
+    left = toc ? toc.getBoundingClientRect().left : 0;
+    rs.classList.add("dragging");
+    root.classList.add("resizing");
+    try { rs.setPointerCapture(e.pointerId); } catch (_) {}
+    pid = e.pointerId;
+  });
+  rs.addEventListener("pointermove", (e) => {
+    if (!rs.classList.contains("dragging")) return;
+    pending = e.clientX - left;
+    if (!raf) raf = requestAnimationFrame(flush);
+  });
+  const end = () => {
+    if (!rs.classList.contains("dragging")) return;
+    rs.classList.remove("dragging");
+    root.classList.remove("resizing");
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (pending != null) { apply(pending); pending = null; }
+    // 释放指针捕获，否则后续点击会被拖拽条吃掉（箭头点不动）
+    if (pid != null) { try { rs.releasePointerCapture(pid); } catch (_) {} pid = null; }
+  };
+  rs.addEventListener("pointerup", end);
+  rs.addEventListener("pointercancel", end);
+  rs.addEventListener("lostpointercapture", end);
+  rs.addEventListener("dblclick", (e) => {
+    if (e.target.closest("#toc-toggle")) return;
+    apply(212);
+    try { localStorage.setItem("idea:toc-w", "212px"); } catch (_) {}
+  });
+
+  // 悬浮拖拽条 → 显示中间开关；离开用 140ms 延迟隐藏，
+  // 这样鼠标从拖拽条移到箭头（箭头是 body 直属，不在条内）时不会瞬间消失。
+  const tg = $("#toc-toggle");
+  if (tg) {
+    let hideTimer = 0;
+    const showBtn = () => { clearTimeout(hideTimer); placeTocToggle(); tg.classList.add("show"); };
+    const hideBtn = () => {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (!document.body.classList.contains("toc-hidden") && !rs.classList.contains("dragging")) {
+          tg.classList.remove("show");
+        }
+      }, 140);
+    };
+    rs.addEventListener("pointerenter", showBtn);
+    rs.addEventListener("pointerleave", hideBtn);
+    tg.addEventListener("pointerenter", showBtn);
+    tg.addEventListener("pointerleave", hideBtn);
+
+    // 目录宽度在过渡 → 每帧重算 left，箭头始终贴合拖拽条
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(() => placeTocToggle());
+      ro.observe(rs);
+      const tocEl = $("#toc");
+      if (tocEl) ro.observe(tocEl);
+    }
+    // 过渡结束再校正一次（保险）
+    const tocEl2 = $("#toc");
+    if (tocEl2) tocEl2.addEventListener("transitionend", placeTocToggle);
+  }
+}
+
+/* 目录当前是否收起（按钮箭头方向由 CSS 控制） */
+function applyTocToggleIcon() {
+  // 纯 CSS：body.toc-hidden 时旋转箭头，无需 JS
+}
+
+/* 让开关对准拖拽条：水平取拖拽条中线（视口坐标，因为开关是 body 直属 fixed）。
+   ⚠️ 不要写内联 display —— 会盖过 .show 的 display，导致悬浮不显示。 */
+function placeTocToggle() {
+  const rs = $("#toc-resizer"), tg = $("#toc-toggle");
+  if (!rs || !tg) return;
+  const r = rs.getBoundingClientRect();
+  if (r.width === 0) return;
+  tg.style.left = (r.left + r.width / 2) + "px";
+}
+
+/* 阅读进度条 + 目录高亮 */
 function updateProgress() {
   const v = $(".viewer");
   const bar = $("#read-progress");
@@ -494,6 +702,18 @@ function updateProgress() {
   if (bar) bar.style.width = pct + "%";
   const tt = $("#to-top");
   if (tt) tt.classList.toggle("show", v.scrollTop > 320);
+
+  // 目录：高亮当前章节
+  const links = $$("#toc-list a");
+  if (links.length) {
+    const vt = v.getBoundingClientRect().top + 84;
+    let idx = 0;
+    links.forEach((a, i) => {
+      const h = document.getElementById(a.dataset.target);
+      if (h && h.getBoundingClientRect().top <= vt) idx = i;
+    });
+    links.forEach((a, i) => a.classList.toggle("active", i === idx));
+  }
 }
 
 /* 复制 Markdown 源码 */
@@ -591,19 +811,274 @@ async function retryItem(id, el) {
 }
 
 async function deleteItem(id, el) {
-  if (!confirm("删除这条失败记录？\n\n服务器上的错误说明会被删掉（gone/ 里留一行索引）。\n原链接仍然可以重新提交。")) return;
+  if (!confirm("移入回收站？\n\n30 天内可以恢复；之后自动清理。\n在回收站里手动删除才是彻底删除正文。")) return;
   el.classList.add("busy");
   try {
-    // 失败条目没有 .pulled 标记，DELETE 端点天然判定为"未拉走" → 需要 ?force=1
-    await api(`${API.items}/${encodeURIComponent(id)}?force=1`, { method: "DELETE" });
+    await api(`${API.items}/${encodeURIComponent(id)}`, { method: "DELETE" });
     state.items = state.items.filter(x => x.id !== id);
     state.total = Math.max(0, state.total - 1);
     renderList();
     renderPager();
+    toast("已移入回收站");
   } catch (e) {
     el.classList.remove("busy");
     alert("删除失败：" + e.message);
   }
+}
+
+/* ---------- 批量删除 ---------- */
+function toggleBatchMode(on) {
+  const next = (typeof on === "boolean") ? on : !state.batchMode;
+  state.batchMode = next;
+  state.selected = new Set();
+  document.body.classList.toggle("batch-mode", next);
+  const bar = $("#batch-bar");
+  if (bar) bar.hidden = !next;
+  const btn = $("#batch-btn");
+  if (btn) btn.classList.toggle("active", next);
+  renderList();
+  updateBatchBar();
+}
+
+function toggleSelect(id) {
+  if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  const el = $(`.item[data-id="${CSS.escape(id)}"]`);
+  if (el) {
+    el.classList.toggle("selected", state.selected.has(id));
+    const cb = $(".item-check input", el);
+    if (cb) cb.checked = state.selected.has(id);
+  }
+  updateBatchBar();
+}
+
+function updateBatchBar() {
+  if (!$("#batch-bar")) return;
+  const n = state.selected.size;
+  const total = state.items.length;
+  $("#batch-count").textContent = `已选 ${n} 项`;
+  $("#batch-delete").disabled = n === 0;
+  $("#batch-delete").textContent = "移入回收站";
+  const all = $("#batch-all");
+  if (all) {
+    all.checked = total > 0 && n === total;
+    all.indeterminate = n > 0 && n < total;
+  }
+}
+
+function selectAll(on) {
+  state.selected = new Set(on ? state.items.map(x => x.id) : []);
+  renderList();
+  updateBatchBar();
+}
+
+async function batchDelete() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  if (!confirm(`把选中的 ${ids.length} 条移入回收站？\n\n30 天内可以恢复；之后自动清理。`)) return;
+  const btn = $("#batch-delete");
+  btn.disabled = true;
+  btn.textContent = `处理中 0/${ids.length}`;
+  let ok = 0, fail = 0, firstErr = "";
+  for (const id of ids) {
+    try {
+      await api(`${API.items}/${encodeURIComponent(id)}`, { method: "DELETE" });
+      ok++;
+    } catch (e) {
+      fail++;
+      if (!firstErr) firstErr = e.message;
+    }
+    btn.textContent = `处理中 ${ok + fail}/${ids.length}`;
+  }
+  toggleBatchMode(false);
+  await loadList();
+  toast(fail ? `已移入 ${ok} 条，失败 ${fail} 条` : `已移入回收站 ${ok} 条`);
+  if (fail) alert("部分失败：" + firstErr);
+}
+
+/* ---------- 回收站 §7.6 ---------- */
+async function openTrash() {
+  state.trashSelected = new Set();
+  $("#trash-modal").hidden = false;
+  await loadTrash();
+}
+
+async function loadTrash() {
+  const box = $("#trash-list");
+  box.innerHTML = '<div class="list-loading" style="padding:24px"><div class="spinner"></div>加载中…</div>';
+  $("#trash-empty").hidden = true;
+  try {
+    const r = await api(`${API.trash}?limit=500&offset=0`);
+    state.trashItems = r.items || [];
+    // 只保留仍然存在的勾选
+    const ids = new Set(state.trashItems.map(x => x.id));
+    state.trashSelected = new Set([...state.trashSelected].filter(id => ids.has(id)));
+    renderTrash(state.trashItems);
+  } catch (e) {
+    box.innerHTML = `<div class="trash-empty">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function renderTrash(items) {
+  const box = $("#trash-list");
+  const empty = $("#trash-empty");
+  if (!items.length) {
+    box.innerHTML = "";
+    empty.hidden = false;
+    $("#trash-batch").hidden = true;
+    updateTrashBar();
+    return;
+  }
+  empty.hidden = true;
+  $("#trash-batch").hidden = false;
+  box.innerHTML = items.map(it => `
+    <div class="trash-item${state.trashSelected.has(it.id) ? " selected" : ""}" data-id="${esc(it.id)}">
+      <input type="checkbox" class="trash-check" aria-label="选择这条" ${state.trashSelected.has(it.id) ? "checked" : ""}>
+      <div class="site-avatar sm" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>
+      <div class="trash-body">
+        <div class="trash-title" title="${esc(it.title || "")}">${esc(truncate(it.title || "(无标题)", 72))}</div>
+        <div class="trash-meta">${esc(it.domain || "未知来源")} · 删除于 ${fmtTimeFull(it.trashed_at)} · 剩余 ${it.days_left} 天</div>
+      </div>
+      <div class="trash-actions">
+        <button class="btn btn-sm" type="button" data-act="restore">恢复</button>
+        <button class="btn btn-sm danger" type="button" data-act="purge">彻底删除</button>
+      </div>
+    </div>`).join("");
+  $$(".trash-item", box).forEach(el => {
+    const id = el.dataset.id;
+    $(".trash-check", el).addEventListener("click", e => {
+      e.stopPropagation();
+      toggleTrashSelect(id);
+    });
+    $('[data-act="restore"]', el).addEventListener("click", () => restoreTrashItem(id, el));
+    $('[data-act="purge"]', el).addEventListener("click", () => purgeTrashItem(id, el));
+  });
+  updateTrashBar();
+}
+
+function toggleTrashSelect(id) {
+  if (state.trashSelected.has(id)) state.trashSelected.delete(id);
+  else state.trashSelected.add(id);
+  const el = $(`.trash-item[data-id="${CSS.escape(id)}"]`);
+  if (el) {
+    el.classList.toggle("selected", state.trashSelected.has(id));
+    const cb = $(".trash-check", el);
+    if (cb) cb.checked = state.trashSelected.has(id);
+  }
+  updateTrashBar();
+}
+
+function trashSelectAll(on) {
+  state.trashSelected = new Set(on ? state.trashItems.map(x => x.id) : []);
+  renderTrash(state.trashItems);
+}
+
+function updateTrashBar() {
+  if (!$("#trash-batch")) return;
+  const n = state.trashSelected.size;
+  const total = state.trashItems.length;
+  $("#trash-count").textContent = `已选 ${n} 项`;
+  $("#trash-restore-sel").disabled = n === 0;
+  $("#trash-purge-sel").disabled = n === 0;
+  const all = $("#trash-all");
+  if (all) {
+    all.checked = total > 0 && n === total;
+    all.indeterminate = n > 0 && n < total;
+  }
+}
+
+async function batchRestoreTrash() {
+  const ids = [...state.trashSelected];
+  if (!ids.length) return;
+  if (!confirm(`恢复选中的 ${ids.length} 条？\n\n它们会回到原来的列表（待拉取 / 失败）。`)) return;
+  const btn = $("#trash-restore-sel");
+  btn.disabled = true;
+  let ok = 0, fail = 0, firstErr = "";
+  for (const id of ids) {
+    try {
+      await api(`${API.trash}/${encodeURIComponent(id)}/restore`, { method: "POST" });
+      ok++;
+    } catch (e) {
+      fail++;
+      if (!firstErr) firstErr = e.message;
+    }
+    btn.textContent = `恢复中 ${ok + fail}/${ids.length}`;
+  }
+  btn.textContent = "批量恢复";
+  state.trashSelected = new Set();
+  await loadTrash();
+  await loadList();
+  toast(fail ? `已恢复 ${ok} 条，失败 ${fail} 条` : `已恢复 ${ok} 条`);
+  if (fail) alert("部分失败：" + firstErr);
+}
+
+async function batchPurgeTrash() {
+  const ids = [...state.trashSelected];
+  if (!ids.length) return;
+  if (!confirm(`彻底删除选中的 ${ids.length} 条？\n\n正文会从服务器移除，无法恢复。`)) return;
+  const btn = $("#trash-purge-sel");
+  btn.disabled = true;
+  let ok = 0, fail = 0, firstErr = "";
+  for (const id of ids) {
+    try {
+      await api(`${API.trash}/${encodeURIComponent(id)}`, { method: "DELETE" });
+      ok++;
+    } catch (e) {
+      fail++;
+      if (!firstErr) firstErr = e.message;
+    }
+    btn.textContent = `删除中 ${ok + fail}/${ids.length}`;
+  }
+  btn.textContent = "彻底删除";
+  state.trashSelected = new Set();
+  await loadTrash();
+  toast(fail ? `已删除 ${ok} 条，失败 ${fail} 条` : `已彻底删除 ${ok} 条`);
+  if (fail) alert("部分失败：" + firstErr);
+}
+
+async function restoreTrashItem(id, el) {
+  el.classList.add("busy");
+  try {
+    await api(`${API.trash}/${encodeURIComponent(id)}/restore`, { method: "POST" });
+    toast("已恢复");
+    await loadTrash();
+    await loadList();
+  } catch (e) {
+    el.classList.remove("busy");
+    alert("恢复失败：" + e.message);
+  }
+}
+
+async function purgeTrashItem(id, el) {
+  if (!confirm("彻底删除这一条？\n\n正文会从服务器移除，无法恢复。")) return;
+  el.classList.add("busy");
+  try {
+    await api(`${API.trash}/${encodeURIComponent(id)}`, { method: "DELETE" });
+    toast("已彻底删除");
+    await loadTrash();
+  } catch (e) {
+    el.classList.remove("busy");
+    alert("删除失败：" + e.message);
+  }
+}
+
+async function emptyTrash() {
+  if (!confirm("清空回收站？\n\n里面的所有正文都会被彻底删除，无法恢复。")) return;
+  const btn = $("#trash-empty-btn");
+  btn.disabled = true;
+  try {
+    const r = await api(API.trash, { method: "DELETE" });
+    toast(`已清空 ${r.removed || 0} 条`);
+    await loadTrash();
+  } catch (e) {
+    alert("清空失败：" + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function closeTrash() {
+  $("#trash-modal").hidden = true;
 }
 
 /* ---------- 标题行内编辑 §9.3.2（决策 19） ----------
@@ -738,6 +1213,24 @@ function bind() {
 
   $("#refresh-btn").addEventListener("click", loadList);
 
+  // 批量删除
+  $("#batch-btn").addEventListener("click", () => toggleBatchMode());
+  $("#batch-cancel").addEventListener("click", () => toggleBatchMode(false));
+  $("#batch-all").addEventListener("change", e => selectAll(e.target.checked));
+  $("#batch-delete").addEventListener("click", batchDelete);
+
+  // 回收站
+  $("#trash-btn").addEventListener("click", openTrash);
+  $("#trash-close").addEventListener("click", closeTrash);
+  $("#trash-close2").addEventListener("click", closeTrash);
+  $("#trash-empty-btn").addEventListener("click", emptyTrash);
+  $("#trash-all").addEventListener("change", e => trashSelectAll(e.target.checked));
+  $("#trash-restore-sel").addEventListener("click", batchRestoreTrash);
+  $("#trash-purge-sel").addEventListener("click", batchPurgeTrash);
+  $("#trash-modal").addEventListener("click", e => {
+    if (e.target.id === "trash-modal") closeTrash();
+  });
+
   // 阅读 / 源码切换 + 复制源码
   $$("#viewmode .seg").forEach(b => {
     b.addEventListener("click", () => setViewMode(b.dataset.mode));
@@ -749,12 +1242,27 @@ function bind() {
   const viewerPane = $(".viewer");
   if (viewerPane) viewerPane.addEventListener("scroll", updateProgress, { passive: true });
 
+  // 目录开关：用事件委托（固定定位/伪元素可能干扰直接命中）
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#toc-toggle")) return;
+    const hidden = document.body.classList.toggle("toc-hidden");
+    try { localStorage.setItem("idea:toc-hidden", hidden ? "1" : "0"); } catch (_) {}
+    requestAnimationFrame(placeTocToggle);
+    setTimeout(placeTocToggle, 320);   // 过渡结束后再校正（宽度动画 0.26s）
+  });
+  // 目录 / 正文 之间的拖拽条：调目录宽度
+  bindTocResizer();
+  applyTocHidden();
+  setTimeout(placeTocToggle, 0);
+  window.addEventListener("resize", placeTocToggle);
+
   $$("#filter-tabs .seg").forEach(tab => {
     tab.addEventListener("click", () => {
       $$("#filter-tabs .seg").forEach(t => t.classList.remove("active"));
       tab.classList.add("active");
       state.filter = tab.dataset.state;
       state.offset = 0;
+      if (state.batchMode) toggleBatchMode(false);
       loadList();
     });
   });
@@ -796,6 +1304,7 @@ function bind() {
   setInterval(() => {
     if (document.hidden) return;
     if (!$("#tag-modal").hidden) return;
+    if (!$("#trash-modal").hidden) return;
     if (state.filter && state.filter !== "done") return;
     // 正在改标题时**不要刷新**（BUG-4）
     //
@@ -826,30 +1335,76 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 /* ---------- 侧边栏拖拽调宽 ---------- */
+/* 布局版本：改了分栏默认宽度就 +1。
+ * 老浏览器里存过旧宽度，localStorage 会把新的 CSS 默认值盖掉，
+ * 用户永远看不到「默认最大化」。版本号不一致时丢弃旧存档一次——
+ * 只丢这一次，之后用户自己拖的宽度照常记住。 */
+const LAYOUT_VER = "4";
+
+/* 侧栏宽度上限 = 2/3 视口（需求：「拉伸最大三分之二」）。
+ * clamp() 的上限和双击复位的目标必须走同一个函数——
+ * 两处各写一份数值，迟早会漂移（历史上就漂移过一次）。
+ *
+ * 下限/上限以 CSS 自定义属性为唯一真源：
+ *   --sidebar-min: 240px          窄窗口下不让阅读区被挤没
+ *   --sidebar-max: 66.6667vw     = 2/3 视口
+ * 注意：未注册的自定义属性，computed value 是替换完 var() 的**原始 token 串**
+ * （"66.6667vw"），parseInt 得 66 —— 所以这里自己换算，不 parseInt。
+ */
+function sidebarMin() {
+  const v = parseFloat(getComputedStyle(document.documentElement)
+    .getPropertyValue("--sidebar-min"));
+  return Number.isFinite(v) && v > 0 ? v : 240;
+}
+
+function maxW() {
+  // 上限优先取 CSS 的 --sidebar-max（可能是 vw / calc），否则退回 2/3 视口
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue("--sidebar-max").trim();
+  let cap = NaN;
+  if (raw.endsWith("vw")) {
+    const n = parseFloat(raw);
+    if (Number.isFinite(n)) cap = Math.floor(window.innerWidth * n / 100);
+  } else if (raw.endsWith("px")) {
+    const n = parseFloat(raw);
+    if (Number.isFinite(n)) cap = n;
+  }
+  if (!Number.isFinite(cap)) cap = Math.floor(window.innerWidth * 2 / 3);
+  return Math.max(sidebarMin(), cap);
+}
+
 function bindResizer() {
   const resizer = $("#resizer");
   const root = document.documentElement;
   if (!resizer) return;
 
-  // 恢复上次拖拽的宽度
+  // 恢复上次拖拽的宽度（布局版本变了就当作没有）
   try {
     const saved = localStorage.getItem("idea:sidebar-w");
-    if (saved) root.style.setProperty("--sidebar-w", saved);
+    const ver = localStorage.getItem("idea:layout-ver");
+    if (saved && ver === LAYOUT_VER) {
+      root.style.setProperty("--sidebar-w", saved);
+    } else {
+      localStorage.removeItem("idea:sidebar-w");
+      localStorage.setItem("idea:layout-ver", LAYOUT_VER);
+    }
   } catch (_) {}
 
   let dragging = false;
 
   const clamp = (w) => {
-    const cs = getComputedStyle(root);
-    const min = parseInt(cs.getPropertyValue("--sidebar-min")) || 280;
-    const max = parseInt(cs.getPropertyValue("--sidebar-max")) || 560;
-    return Math.max(min, Math.min(max, w));
+    // 上限 = maxW()（CSS --sidebar-max，即 2/3 视口），下限 = CSS --sidebar-min
+    return Math.max(sidebarMin(), Math.min(maxW(), w));
   };
 
   const apply = (w) => {
     const v = clamp(w) + "px";
     root.style.setProperty("--sidebar-w", v);
-    try { localStorage.setItem("idea:sidebar-w", v); } catch (_) {}
+    try {
+      localStorage.setItem("idea:sidebar-w", v);
+      localStorage.setItem("idea:layout-ver", LAYOUT_VER);
+    } catch (_) {}
+    placeTocToggle();
   };
 
   resizer.addEventListener("mousedown", e => {
@@ -873,13 +1428,18 @@ function bindResizer() {
     document.body.style.userSelect = "";
   });
 
-  // 双击重置
-  resizer.addEventListener("dblclick", () => apply(384));
+  // 双击拉到最宽（默认宽度已改为最大，复位目标同步）
+  resizer.addEventListener("dblclick", () => apply(maxW()));
 
   // 键盘无障碍：聚焦拖拽条后左右方向键微调
   resizer.tabIndex = 0;
   resizer.addEventListener("keydown", e => {
-    const cur = parseInt(getComputedStyle(root).getPropertyValue("--sidebar-w")) || 384;
+    // ?? 不能 parseInt(getComputedStyle(root).getPropertyValue('--sidebar-w'))：
+    // 未注册的自定义属性，computed value 就是替换完 var() 的**原始 token 串**
+    // （"min(560px, 60vw)"），parseInt 得 NaN，方向键会一步跳到 560。
+    // 直接量实际渲染宽度，窄窗口的退让值也能正确续算。
+    const side = $(".sidebar");
+    const cur = side ? Math.round(side.getBoundingClientRect().width) : maxW();
     if (e.key === "ArrowLeft") { e.preventDefault(); apply(cur - 16); }
     if (e.key === "ArrowRight") { e.preventDefault(); apply(cur + 16); }
   });
