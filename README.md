@@ -16,7 +16,7 @@
 | `static/` | 前端（原生 HTML/CSS/JS，marked + DOMPurify 本地化，无构建步骤） |
 | `sync/idea-pull.py` | 本地同步脚本（把服务器上的条目拉进本地笔记库，见 §10） |
 | `deploy/` | 离线部署全套（`deploy.sh` + systemd + nginx + 打包脚本），见 `deploy/README.md` |
-| `test/` | 13 套自动化测试 + 联调问题单 `test/ISSUES.md` |
+| `test/` | 19 套自动化测试 + 线上实例综合测试报告 `test/REPORT_PROD.md` + 联调问题单 `test/ISSUES.md` |
 | `tagger_proto.py` `title_proto.py` `tagwords.txt` | 打标 / 取标题的**原型**，方案书要求保留（§14.5） |
 | `verify_extractors.py` `probe_matrix.json` | 抽取链实测脚本与原始探测数据（§6.6 各适配器的证据） |
 
@@ -84,6 +84,12 @@ python test/qa_race_extra.py 8766 # 14 条
 
 # 本地同步脚本
 python test/qa_pull.py            # 23 条
+
+# 线上实例综合测试（只读 + 写操作 + 收尾复核，共 176 通过 / 0 失败 / 1 跳过）
+# 详见 test/REPORT_PROD.md
+python test/qa_prod.py            # 只读 119 项
+python test/qa_prod_write.py      # 写操作 41 项
+python test/qa_prod_final_verify.py  # 收尾独立复核 17 项
 ```
 
 ---
