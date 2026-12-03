@@ -161,6 +161,28 @@ def run_pull(extra=None):
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
+# ================================================================ 0) dry-run 必须只读
+#   （回归：曾经 --dry-run 会下载落盘并调 POST /pulled，把条目消费掉）
+if server_up and ids:
+    done_dir = os.path.join(DATA, "done")
+    ledger_dir = os.path.join(REPO, "ref-data", ".ledger")
+    rc, out = run_pull(["--dry-run"])
+    check("dry-run 退出码 0", rc == 0, out[-600:])
+    check("dry-run 不下载落盘", not [f for f in os.listdir(SRC) if f.endswith(".md")],
+          os.listdir(SRC))
+    with urllib.request.urlopen(BASE + "/api/items?state=done&limit=200", timeout=10) as r:
+        dry_done = json.loads(r.read().decode())["items"]
+    check("dry-run 不改服务器状态（仍全 done）", len(dry_done) == len(ids),
+          [it["id"] for it in dry_done])
+    check("dry-run 不调 /pulled（无 .pulled 标记）",
+          not [n for n in os.listdir(done_dir) if n.endswith(".pulled")],
+          os.listdir(done_dir))
+    check("dry-run 不写清单", not os.path.exists(os.path.join(ledger_dir, "idea.now.tsv")),
+          os.path.exists(ledger_dir))
+    check("dry-run 不写拉取日志", not [f for f in os.listdir(PULL) if f.endswith(".log")],
+          [f for f in os.listdir(PULL) if f.endswith(".log")])
+
+
 # ================================================================ 1) 第 1 趟
 if server_up and ids:
     rc, out = run_pull()

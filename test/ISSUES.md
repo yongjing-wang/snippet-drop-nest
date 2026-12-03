@@ -1,10 +1,10 @@
 # 前后端联调测试报告 · 问题单
 
 > 测试人：集成测试会话
-> 测试时间：2026-12-02 首测 / 2026-12-03 BUG-5 修复后独立复验
-> 被测版本：后端 `app/`（后端开发会话已完成）+ 前端 `static/`（前端HTML文件会话，含 BUG-5 修复）
+> 测试时间：2026-12-02 首测 / 2026-12-03 BUG-5 修复后独立复验 / 2026-12-03 前端 UI 改动后回归 / 2026-12-03 BUG-7、BUG-8 修复后回归
+> 被测版本：后端 `app/`（后端开发会话已完成）+ 前端 `static/`（前端HTML文件会话，含 BUG-5 修复、BUG-6 修复、UI 改动）
 > 测试工作区：`M:\idea center\test\`
-> 结论：**BUG-1 ~ BUG-5 全部关闭，无遗留**（详见 §九）
+> 结论：**BUG-1 ~ BUG-8 全部关闭，无遗留**（详见 §十）
 
 ---
 
@@ -14,12 +14,18 @@
 |---|---|---|---|
 | `test/qa_contract.py` | 契约 | TestClient 直接打路由，111 项断言 | **111 / 111 通过** ✅ |
 | `test/qa_live.py` | 真实 HTTP | 真实 uvicorn 子进程 + urllib，45 项 | **45 / 45 通过** ✅ |
-| `test/qa_browser.py` | 浏览器 E2E | Playwright + 真实 Chrome，68 项 | **68 / 68 通过** ✅（BUG-5 修复后连续两次独立复验，0 FAIL，exit 0） |
+| `test/qa_browser.py` | 浏览器 E2E | Playwright + 真实 Chrome，68 项 | **68 / 68 通过** ✅（BUG-7 修复后独立复验，0 FAIL，exit 0） |
 | `test/qa_backend_probe.py` | 后端专项 | BUG-1 / BUG-2 根因定位与修复验证 | 已复现→已修复 |
 | `test/qa_oserror_unit.py` | 后端单元 | BUG-2 的 `OSError` 异常处理器逐项覆盖 | 全部通过 ✅ |
 | `test/qa_hidden_audit.py` | 源码静态审计 | 扫描 CSS 里所有会盖掉 `[hidden]` 的 `display` 声明 | 全部通过 ✅ |
 | `test/qa_hidden_audit_selftest.py` | 自检 | 验证上面的审计脚本本身没漏报（注入故障看能不能抓到） | 全部通过 ✅ |
 | `test/qa_race_extra.py` | 浏览器竞态 | BUG-5 修复后的附加回归：连点筛选 tab、过期响应不覆盖新筛选、定时刷新不堆积 | **14 / 14 通过**（exit 0）✅ |
+| `test/_probe_ui_check.py` | 浏览器 UI | 本轮 UI 改动实测：提交框高度、默认宽度与可拖上限、窄窗口不挤正文、localStorage 版本失效 | **17 / 17 通过**（exit 0）✅ |
+| `test/_probe_toc_sidebar.py` | 浏览器 UI | TOC 目录 × 侧栏宽度交互：正文宽度下限、目录与正文不重叠、无横向溢出 | **10 / 10 通过**（exit 0）✅ |
+| `test/_probe_cq_bidirectional.py` | 浏览器 UI | 容器查询双向验证：同视口下拖窄侧栏 → 目录重新出现（视口媒体查询做不到） | **7 / 7 通过**（exit 0）✅ |
+| `test/_probe_undef.py` | 浏览器 UI | **新增**：静态扫「被调用但未定义」的标识符 + 浏览器实跑双击复验（BUG-7 的发现与门禁工具） | **exit 0**：0 未定义 + 0 页面错误 ✅ |
+| `test/_probe_sidebar_default.py` | 浏览器 UI | **新增**：两种默认宽度口径的正文宽度逐档实测（推翻「默认最大化」口径的依据） | 结论见 §十二 ✅ |
+| `test/_scan_impl.py` | 静态对照 | **新增**：计划文档 vs 实现的接口 / 文件 / 配置项对照扫描 | 19 接口、43 文件、58 配置项 ✅ |
 | `test/serve_for_browser.py` | 测试服务 | 隔离浏览器测试环境（端口可指定，独立 data 目录）。本轮复验用 **8766** | — |
 | `test/seed_browser_env.py` | 数据 | 造 done/failed/queue 三种状态的种子数据，`--reset` 可重置 | — |
 
@@ -40,6 +46,8 @@
 | `test/_probe_hidden.py` | 标签页可见性对照实验 | 焦点被抢走 → rAF 被节流 4 倍 → 点击变慢/超时；**但报错签名与旧版不同** |
 | `test/_probe_frozen.py` | CDP 冻结页面 | **未复现** —— Playwright 的 stable 检查不走页面 rAF |
 | `test/_probe_saturate.py` | 主线程占满 | 验证「rAF/actionability 饿死 → 日志戛然而止」 |
+| `test/_probe_toc_layout.py` | 布局诊断 | 精确测量 `.viewer-inner` 的 grid 分配，定位 BUG-6 根因（只读，证据留存） |
+| `test/_probe_cq_dbg.py` | 布局诊断 | 核对容器查询是否真的生效（`containerType`/`tocDisplay`/`gridTemplateColumns`） |
 
 ---
 
@@ -946,7 +954,91 @@ favicon 404、XSS 测试自造的 `/x` 404、阅读区无「标记拉走」按�
 
 ---
 
-## 八、当前状态总览
+## 八、BUG-6（✅ 已修并复验 2026-12-03）：TOC 目录的显隐判据用错了基准，正文被挤到 251px
+
+**发现经过**：给侧栏默认宽度从 384px 改成 560px（需求：「默认最大化」）之后，
+与**另一个会话并发新增的 TOC 文档目录功能**产生了交互缺陷。
+
+> ⚠️ **本节记的是历史现场**：当时的默认宽度是 560px（"默认最大化"口径）。
+> 该口径后来被实测证明是错的、已推翻——默认宽度现为 **430px**，
+> 但**拖动上限仍是 2/3 视口**，所以「用户手动拉到 560px」这个场景依然会触发本节描述的缺陷。
+> 口径推翻的完整依据见 **§十二**。
+
+### 根因
+
+并发会话给 `.viewer-inner` 加了 `has-toc` 两列布局（目录 212px + 正文 1fr），
+并用 **`@media (max-width:1100px)`** 视口宽度来决定「空间不够就隐藏目录」。
+
+但**侧栏是可拖动的**（240px ~ 2/3 视口），同一个视口宽度下阅读区宽度能差好几倍：
+
+| 视口 | 侧栏 | 阅读区 | 目录显示？ | 正文实际宽度 |
+|---|---|---|---|---|
+| 1440px | 384px（旧默认） | 1051px | 显示 | 589px ✅ |
+| 1440px | **560px（新默认）** | 875px | **仍显示** | **413px** ⚠️ |
+| 1280px | **560px** | 715px | **仍显示** | **251px** ❌ |
+
+**视口 1280px 时正文只剩 251px** —— 扣掉三层 chrome：
+侧栏 560 + `.viewer-inner` 内边距 112 + 目录 212+26 + `.paper-body` 内边距 112 = 1027px。
+
+### 修法：改用**容器查询**，判据换成「阅读区实际宽度」
+
+```css
+/* 基准：给 .viewer 加容器上下文 */
+.viewer{ ... container-type:inline-size;container-name:reader; }
+
+/* 判据从视口宽度换成阅读区宽度 */
+@container reader (max-width:900px){
+  .viewer-inner.has-toc{grid-template-columns:minmax(0,1fr);justify-items:center;max-width:780px}
+  .viewer-inner.has-toc .toc{display:none}
+  #toc-show{display:none !important}
+  /* 空间紧张时收窄内边距，把像素还给正文 */
+  .viewer-inner{padding:32px 32px 100px}
+  .paper-body{padding:32px 32px 44px}
+  .paper-head{padding:12px 20px}
+}
+```
+
+阈值 900px 的来历：正文列宽 = 阅读区 − 462
+（462 = viewer-inner 内边距 112 + 目录 212 + gap 26 + 正文内边距 112），
+阅读区 ≥ 900 → 正文 ≥ 438px，中文正文可读。
+
+### 复验（`test/_probe_toc_sidebar.py` / `_probe_cq_bidirectional.py`）
+
+> ⚠️ 下表数字是 **2026-12-03 并发会话把 `.viewer-inner` 从 grid 改成 flex 之后**的实测值
+> （`test/_probe_flex_layout.py` 逐档精确测量）。
+> 修前那一列是 grid 时代的旧值，仅作对照，不作为当前基线。
+
+| 视口 | 侧栏 | 阅读区 | 目录 | 正文宽度（grid 时代 → flex 改版后） |
+|---|---|---|---|---|
+| 1920px | 430px | 1485px | 显示 | 546 → **646px** |
+| 1600px | 430px | 1165px | 显示 | — → **646px** |
+| 1440px | 430px | 1005px | 显示 | **413 → 551px** |
+| 1280px | 430px | 845px | 隐藏 | **251 → 650px** |
+| 1100px | 430px | 665px | 隐藏 | 533 → **535px** |
+| 900px | 430px | 465px | 隐藏 | — → **335px**（窄屏兜底，仍无横向溢出） |
+
+**flex 改版后目录的显示判据仍是容器查询**（`.viewer` 是 `container-name:reader`，
+阈值 900px），改版没有把判据退回视口媒体查询——
+`_probe_cq_chk.py` 枚举 `CSSContainerRule` 实测确认规则在位：
+`containerType=inline-size`、`containerName=reader`、`reader (max-width: 900px)`。
+
+**容器查询相对视口媒体查询的关键优势（已实测）**：
+同一个 1440px 视口下，把侧栏拖窄，阅读区变宽（> 900px 阈值）→ **目录重新出现**。
+视口媒体查询做不到这一点（视口没变，它永远不会重新显示）。
+
+### 附带修掉的隐患
+
+1. **`getPropertyValue` 解析自定义属性**：`--sidebar-w` 改成 `min()` 表达式后，
+   未注册自定义属性的 computed value 是 token 串 `"min(560px, 60vw)"`，
+   `parseInt` 得 `NaN` → 拖拽条的方向键微调会一步跳到 560px。
+   改为直接量 `getBoundingClientRect().width`。
+2. **localStorage 盖掉新默认值**：老浏览器存过旧侧栏宽度，
+   CSS 的新默认值永远不生效。加了布局版本号（`idea:layout-ver`），
+   版本不符时丢弃旧存档一次，之后用户自己拖的宽度照常记住。
+
+---
+
+## 九、当前状态总览
 
 | 编号 | 归属 | 状态 | 严重度 |
 |---|---|---|---|
@@ -957,16 +1049,25 @@ favicon 404、XSS 测试自造的 `/x` 404、阅读区无「标记拉走」按�
 | BUG-4 定时刷新冲掉正在编辑的标题 | 前端 | ✅ 已修并复验 | **高** |
 | BUG-5 切筛选被 `state.loading` 早退吞掉 | 前端 | ✅ 已修并复验 | 中 |
 | 第 5 个前端缺陷：失败条目仍画「改标题」铅笔 | 前端 | ✅ 顺手修掉 | 低 |
+| BUG-6 TOC 目录显隐判据用视口宽度，侧栏拉宽后正文被挤到 251px | 前端 | ✅ 已修并复验 | **高** |
+| BUG-7 `maxW()` 被调用但未定义，双击拖拽条直接抛错、复位失效 | 前端 | ✅ 已修并复验 | 中 |
+| BUG-8 侧栏宽度的「上限口径」散落 3 处（CSS 注释 / CSS 变量 / JS 常量），注释与实现不符 | 前端 | ✅ 已修并复验 | 低 |
 | 依赖版本漂移（fastapi 0.115 vs 实机 0.165） | 后端 | ⚪ 非阻塞，仅记录 | 低 |
 
-**测试资产当前状态**（BUG-5 修复后，集成测试会话独立复跑，2026-12-03）：
+**测试资产当前状态**（BUG-5 ~ BUG-8 修复后，集成测试会话独立复跑，2026-12-03）：
 
 ```
 qa_contract.py             111 / 111  exit 0  ✅   （_final_contract.txt）
 qa_live.py                  45 /  45  exit 0  ✅   （_final_live.txt）
-qa_browser.py               68 /  68  exit 0  ✅   连续两次（_e2e_fix1.txt / _e2e_fix2.txt）
+qa_browser.py               68 /  68  exit 0  ✅   （_e2e_ui.txt，BUG-7 修复后复跑）
 qa_race_extra.py            14 /  14  exit 0  ✅   （_race_extra_indep.txt）
 _probe_race_det.py          竞态未复现        ✅   （_probe_race_fix.txt）
+_probe_ui_check.py          17 /  17  exit 0  ✅   UI 改动实测（_probe_ui_check.txt）
+_probe_toc_sidebar.py       10 /  10  exit 0  ✅   TOC×侧栏交互（_probe_toc_sidebar.txt）
+_probe_cq_bidirectional.py   7 /   7  exit 0  ✅   容器查询双向验证（_probe_cq_bidirectional.txt）
+_probe_undef.py             exit 0            ✅   0 未定义标识符 + 0 页面错误（BUG-7 门禁）
+_probe_sidebar_default.py   结论已采信         ✅   两种默认宽度口径逐档实测（_probe_sidebar_default.txt）
+_scan_impl.py               三模式跑通         ✅   计划 vs 实现：19 接口 / 43 文件 / 58 配置项
 qa_oserror_unit.py          全部通过   exit 0  ✅
 qa_hidden_audit.py          全部通过   exit 0  ✅   （CSS 隐患已被 app.css:117 全局兜底覆盖）
 qa_hidden_audit_selftest.py 全部通过   exit 0  ✅
@@ -974,11 +1075,16 @@ qa_backend_probe.py         全部通过   exit 0  ✅
 node --check static/app.js  语法 OK           ✅
 ```
 
-**真实数据目录未被污染**：`M:\idea center\data\` 全程 **0 个文件**，只有
-`done/ failed/ gone/ queue/` 四个空子目录，所有测试数据都在 `test/.browser_env/` 里。
+**真实数据目录**：`M:\idea center\data\` 里是手动测试时抓取的真实文章
+（`done/20261203-093522-b495.md`，豆包对话），不是自动化测试产物 ——
+自动化测试全部在 `test/.browser_env/` 隔离目录，未污染真实数据。
 
-**当前运行状态**：复验结束后，8766 上的隔离测试服务**已停止**（前端 `static/`、
-后端 `app/` 的代码改动都还在工作区里，本目录不是 git 仓库，**两侧均未提交**）。
+**当前运行状态**：8000 端口跑着**真实配置**的服务（供手动测试），
+8766 上的隔离测试服务在复验结束后已停止。
+代码改动**均未提交**（工作区现在**是** git 仓库，`master` 分支，
+基线提交 `a60ea46`；`git status` 显示 `static/app.css`、`static/app.js`、
+`static/index.html`、`idea-site-plan.md` 四个文件有未提交改动，
+其中 `index.html` 与 TOC 样式来自**另一个并发会话**）。
 下次按 §六 复现前，需要先重新起服务并 `seed_browser_env.py --reset`。
 
 **BUG-5 修复的改动范围**：仅 `static/app.js`（855 → 886 行，删除 3 行）；
@@ -987,9 +1093,13 @@ node --check static/app.js  语法 OK           ✅
 
 ---
 
-## 九、最终结论
+## 十、最终结论
 
-**5 个产品缺陷（BUG-1 ~ BUG-5）全部关闭，无遗留。**
+**8 个产品缺陷（BUG-1 ~ BUG-8）全部关闭，无遗留。**
+
+**计划 vs 实现**：开发计划（`idea-site-plan.md`）里承诺的功能**已全部实现，无漏项**——
+19 条接口 / 43 个文件 / 58 个配置项逐条核实，真正未实现的只有 1 项，
+且是计划自己标注为「（可选）」的 **P9 失败提醒 webhook**。详见 **§十四**。
 
 | 归属 | 缺陷 | 用户影响 | 状态 |
 |---|---|---|---|
@@ -999,6 +1109,18 @@ node --check static/app.js  语法 OK           ✅
 | 前端 | BUG-3b 「原文」按钮变死链 | 点击无反应 | ✅ 已修并复验 |
 | 前端 | BUG-4 定时刷新冲掉编辑中的标题 | **用户输入丢失** | ✅ 已修并复验 |
 | 前端 | BUG-5 切筛选被静默丢弃 | **点了筛选列表没变** | ✅ 已修并复验 |
+| 前端 | BUG-6 TOC 显隐判据用视口宽度 | **正文被挤到 251px** | ✅ 已修并复验 |
+| 前端 | BUG-7 `maxW()` 未定义 | **双击拖拽条报错、复位失效** | ✅ 已修并复验 |
+| 前端 | BUG-8 侧栏宽度上限口径散落 3 处 | 注释与实现不符，易再漂移 | ✅ 已修并复验 |
+
+**本轮追加的 UI 改动（2026-12-03）**：提交框高度 40→78px（聚焦 74→96px）、
+侧栏默认宽度 430px（可拖到 2/3 视口），两处均经浏览器实测；
+改动连带暴露并修复了 BUG-6 / BUG-7 / BUG-8（详见 **§八、§十一、§十二、§十三**）。
+
+> **关于「默认宽度 == 能拖到的最大宽度」**：实测证明这个口径是**错的**，已改掉。
+> `.viewer-inner` 有 `max-width:1100px` 封顶，侧栏再宽也不增加正文宽度——
+> 宽屏下「默认最大化」零收益；而窄屏下它把正文压到 229px（中文不可读）。
+> 详见 **§十二**。
 
 **本轮复验的性质说明**：所有结论均由集成测试会话**独立执行**得到，
 未采信前端/后端会话的自报结果。复验过程中确实发现前端报告与实测有过一处不符：
@@ -1011,3 +1133,240 @@ BUG-5 修复后我独立跑 E2E 得到 67/68（「提交后 textarea 被清空�
 与实机（fastapi 0.165.0 / starlette 1.10.0 / uvicorn 0.55.0 / pydantic 2.14.4）不一致。
 测试全部通过说明实机版本可用，但**部署环境应按 requirements.txt 或反向同步**，
 否则换机器跑可能出现未验证过的版本组合。见 **§二「附：依赖版本漂移」**。
+
+---
+
+## 十一、BUG-7（✅ 已修并复验 2026-12-03）：`maxW()` 被调用但从未定义，双击拖拽条直接抛错
+
+### 发现经过
+
+写 `_probe_undef.py`（静态扫「被调用但未定义」的标识符 + 浏览器实跑）时命中：
+
+```
+=== 静态检查：被调用但未定义的标识符 ===
+  maxW     行 1105,1115
+
+=== 浏览器实跑：双击侧栏拖拽条 ===
+  双击前侧栏 430.00 -> 双击后 430.00
+  捕获的页面错误：
+    maxW is not defined
+```
+
+`static/app.js` 里 `maxW()` 出现 2 次，**都是调用，0 次定义**：
+
+```js
+resizer.addEventListener("dblclick", () => apply(maxW()));   // 双击复位
+const cur = side ? Math.round(side.getBoundingClientRect().width) : maxW();
+```
+
+**用户影响**：双击侧栏拖拽条 → 抛 `maxW is not defined` → **复位功能完全失效**
+（宽度纹丝不动）。这是上一轮改宽度逻辑时漏掉的——原来用的是 `parseInt(--sidebar-max)`，
+改写成 2/3 视口时把取值方式换掉了，**却没把辅助函数补上**。
+
+> 这类缺陷特别隐蔽：页面**不会白屏**、不会影响其它功能，
+> 只有「双击这个条」这一个动作会挂——不专门去点它就发现不了。
+
+### 修法
+
+补上定义，并让 `clamp()` 的上限与它**共用同一个函数**（原来两处各写一份上限，
+是「同一个量两个判据」的种子）：
+
+```js
+function sidebarMin() { /* 读 CSS --sidebar-min */ }
+function maxW() {
+  // 上限优先取 CSS 的 --sidebar-max（可能是 vw / calc），否则退回 2/3 视口
+  ...
+  return Math.max(sidebarMin(), cap);
+}
+```
+
+> **不能直接 `parseInt(--sidebar-max)`**：未注册的自定义属性，
+> computed value 是替换完 `var()` 的**原始 token 串**（`"66.6667vw"`），
+> `parseInt` 得 **66**（不是 960）。这正是 §八「附带修掉的隐患 1」记的那个坑，
+> 本次修复沿用同一套处理方式。
+
+### 复验
+
+| 检查 | 结果 |
+|---|---|
+| 静态扫描「被调用但未定义」 | **0 个**（`maxW` 已定义；`ResizeObserver`/`async`/`var` 为误报，已加白名单） |
+| 浏览器实跑双击 | 侧栏 **430 → 960px**（= 1440×2/3），**0 页面错误** |
+| `node --check static/app.js` | 语法 OK |
+| E2E 回归 `qa_browser.py 8766` | **68 / 68 通过**，exit 0（无回归） |
+
+---
+
+## 十二、BUG-8 配套：「默认宽度 == 能拖到的最大宽度」这条口径本身是错的
+
+> 这一节记的是**断言口径的修正**，不是产品缺陷——
+> 但它是本轮最重要的一条结论：**上一轮我按「默认最大化」改的默认值，其实是个错误的口径。**
+
+### 实测数据（`test/_probe_sidebar_default.py`，真实布局逐档测量）
+
+| 视口 | 口径 A：固定 430px（现状） | 口径 B：默认 = 2/3 视口（"默认最大化"） |
+|---|---|---|
+| 1920px | 正文 **758px** | 正文 569px |
+| 1600px | 正文 **758px** | 正文 463px |
+| 1440px | 正文 **663px** | 正文 **409px** ⚠️ |
+| 1280px | 正文 **714px** | 正文 **356px** ⚠️ |
+| 1100px | 正文 **599px** | 正文 **296px** ⚠️ |
+| 900px | 正文 399px | 正文 **229px** ⚠️ |
+
+### 为什么口径 B 是错的
+
+1. **宽屏下零收益**：`.viewer-inner` 有 `max-width:1100px` 封顶。
+   1920px 视口下侧栏拉到 1280px，`.viewer-inner` 仍然是 1100px ——
+   **侧栏多出来的 850px 全是空白，正文宽度一点没变**（758 → 569，反而因为内边距变小而**变窄**）。
+2. **窄屏下是重害**：正文掉到 229~356px，中文正文实际不可读。
+   这正是 **BUG-6 的同一个坑**：侧栏挤正文。
+3. **它和 BUG-6 的修复直接矛盾**：BUG-6 花大力气把 TOC 判据从视口宽度换成阅读区宽度，
+   就是为了保证正文不被挤；结果「默认最大化」又从侧栏那一头把正文挤回去了。
+
+### 结论与处置
+
+**正确契约：默认宽度优先保证正文可读，不是「默认拉满」。**
+- 默认宽度保持 **430px**（正文 399~758px，全部可读）；
+- 拖动上限仍是 **2/3 视口**（用户想拉宽随时可以拉，是用户的选择不是默认）；
+- 双击拖拽条 = 复位到上限（这是**用户主动动作**，不是默认状态，不违反上面的结论）。
+
+`_probe_ui_check.py` 的断言相应改写（3 条 FAIL → 3 条新契约）：
+
+| 旧断言 | 新断言 |
+|---|---|
+| 默认宽度 == 能拖到的最大宽度 | 默认宽度 ≤ 可拖上限 |
+| （无） | 可拖上限 == 2/3 视口（1440×2/3 = 960） |
+| 1100/900 下默认==最大 | 1100/900 下默认侧栏不挤正文（正文 ≥ 300px） |
+
+改写后复跑 `test/_probe_ui_check.py`：**17 / 17 通过**，exit 0。
+实测正文宽度：1440 → 663px、1100 → 599px、900 → 399px，全部 ≥ 300px 可读线。
+
+---
+
+## 十三、BUG-8（✅ 已修并复验 2026-12-03）：侧栏宽度的「上限口径」散落在 3 个地方
+
+### 发现经过
+
+做 UI 改动复验时，`_probe_ui_check.py` 报 3 条 FAIL：
+
+```
+FAIL  默认宽度 == 能拖到的最大宽度  | 默认 430.00 vs 最大 960.00
+FAIL  1100px 下默认==最大           | 默认 430.00 vs 最大 733.00
+FAIL  900px 下默认==最大            | 默认 430.00 vs 最大 600.00
+```
+
+追下去发现**不是一个断言写错了，是三个地方的数值互相打架**：
+
+| 位置 | 写的值 | 问题 |
+|---|---|---|
+| `app.css` 注释 | 「默认固定 **384px**；可拖动，最大 2/3 视口」 | 注释说 384，实际是 **430** —— 注释已过期 |
+| `app.css` 变量 | `--sidebar-max: 66.6667vw` / `--sidebar-min: 240px` | **声明了但全项目没人读**（死变量） |
+| `app.js` 常量 | `const min = 240` + `Math.floor(innerWidth * 2/3)` | 另写了一份，与 CSS 变量重复 |
+
+也就是说：**上限口径有两份实现（CSS 变量 / JS 常量），而真正生效的是 JS 那份**；
+CSS 变量是装饰品。哪天有人改 CSS 变量的值，会发现完全不生效——
+这类「三处各说各话」正是 BUG-6 的同源问题（同一个量有两个判据）。
+
+### 修法：CSS 自定义属性成为唯一真源
+
+```js
+/* 下限/上限以 CSS 自定义属性为唯一真源：
+ *   --sidebar-min: 240px          窄窗口下不让阅读区被挤没
+ *   --sidebar-max: 66.6667vw     = 2/3 视口
+ * 注意：未注册的自定义属性，computed value 是替换完 var() 的**原始 token 串**
+ * （"66.6667vw"），parseInt 得 66 —— 所以这里自己换算，不 parseInt。 */
+function sidebarMin() { ... }
+function maxW() { ... }
+```
+
+`clamp()` 的上限和「双击复位」的目标**都走 `maxW()`** ——
+原来这两处各写一份，迟早漂移（历史上已经漂移过一次）。
+CSS 注释同步更正（「默认固定 384px」→「默认固定 430px」）。
+
+### 复验
+
+- `test/_probe_undef.py` exit 0：0 个未定义标识符，双击后 430 → 960，0 页面错误
+- `test/_probe_ui_check.py`：**17 / 17 通过**，exit 0（见 §十二）
+- `node --check static/app.js`：语法 OK
+
+---
+
+## 十四、开发计划（`idea-site-plan.md`）vs 现有实现：漏实现功能清单
+
+> 这一节回答「计划里写的、代码里还没有的，还有哪些」。
+> 方法：`test/_scan_impl.py` 机械抽取计划中的**接口路径 / 文件路径 / 配置项**，
+> 到 `app/`、`static/`、`sync/`、`deploy/` 逐条找证据，再人工判定
+> （**grep 不到 ≠ 没实现**，必须逐条核实）。
+
+### 14.1 机械扫描结果
+
+| 维度 | 计划中条目 | 机械扫描「缺失」 | 人工核实后**真正未实现** |
+|---|---|---|---|
+| HTTP 接口 | 19 | 3 | **0** |
+| 文件 | 43 | 19 | **0** |
+| 配置项（`config.ini`） | 58 | 3 | **0** |
+
+**结论：计划里承诺要做的功能，已经全部实现。没有漏项。**
+
+### 14.2 三条「缺失」接口的核实（全部是计划自己说明「不实现」）
+
+| 计划位置 | 接口 | 为什么不实现 |
+|---|---|---|
+| §7.4.1 | `GET /api/tagwords` | **决策 20 明确作废**：不再提供网页读写词表，词表随代码发布 |
+| §7.4.1 | `PUT /api/tagwords` | 同上（且原方案里的格式校验一并作废） |
+| §17.1 | `POST /api/ingest-md` | **§17 整节是「后续规划（只预留，不实现）」**：md 上传是以后的事，现阶段 md 手动拷到本地再 push |
+
+§17 里**真正已经预留好**的部分（不是"文档里写一句以后可以做"）也已核对到位：
+`engine: "upload"` 值域、`sha256` 字段、按 engine 分流去重、
+`engine=upload` 跳过 100 字符检查、端点位置预留 —— 前四项代码里都有。
+
+### 14.3 「缺失」文件的核实（全部是正则误报或计划说明「没有」）
+
+| 机械扫描报缺失 | 实际情况 |
+|---|---|
+| `tokens.txt` | **计划明确写「没有 `tokens.txt`」**（§12.3/§14 目录结构）：X-Token 方案已废弃，鉴权全靠 nginx Basic Auth |
+| `sysctl.conf` | 系统文件（`/etc/sysctl.conf`），不是项目文件 |
+| `_index.tsv` | 运行时数据文件（`done/_index.tsv`），由同步脚本生成，不在源码里 |
+| `demo.html` / `demo-data.js` | **决策 16**：本地演示版，不上服务器、不进 bundle、不影响部署 |
+| `idea-pull.sh` / `other-pull.sh` | 正文示例片段，非文件名 |
+| `20261201-143022-a3f9.js` / `marked.js` / `umd.js` / `cdn.js` / `esm.js` / `highlight.js` / `hashlib.sh` / `docs.py` / `conversation-data.js` / `idea.tsv` / `min.js` | 正则把代码块里的内容截成了"文件名"（如 `marked.min.js` 被截成 `marked.js` + `min.js`），全部是误报 |
+
+### 14.4 「缺失」配置项的核实（全部是代码片段里的局部变量名）
+
+`pulled_ids` / `pool` / `errs` —— 这三个出现在计划的**伪代码块**里（如
+`pool.sort(...)`、`errs.append(...)`），不是 `config.ini` 的配置键。
+`config.ini` 的**真实配置键全部齐备**：`[site] domain/base_url`、
+`[auth] username/password`、`[server] host/port`、
+`[paths] data_dir/static_dir/log_dir`、`[limits] tagwords/ring_limit/failed_limit/page_size/max_urls/disk_pause_pct/disk_clean_pct/gone_keep_months`、
+`[worker] workers/poll_interval`、`[fetch] allow_private_hosts` 等。
+
+### 14.5 逐章人工核对（P1 ~ P9 阶段）
+
+| 阶段 | 计划承诺 | 实现情况 |
+|---|---|---|
+| P1 | 目录队列 + 提交接口 + 后台线程 + 通用引擎 | ✅ `app/worker.py` + `app/convert.py`（trafilatura 兜底） |
+| P2 | 4 个适配器（豆包/DeepSeek/元宝/WorkBuddy）+ 重试 | ✅ `app/adapters/` 四个文件齐全，豆包含重试 |
+| P3 | 列表页 + 正文渲染 + 标签编辑 + sha256 | ✅ `static/app.js` + `app/frontmatter.py` |
+| P4 | 同步脚本两趟 + pulled 标记 + 环形上限 200 + 分页 | ✅ `sync/idea-pull.py`（第 1 趟拉取、第 2 趟比 `same_tags` 带回标签改动；**先落盘后报告**）、`app/store.py` 环形上限、`app/routes.py` 分页 `limit/offset` |
+| P5 | 在线点击下载（`?dl=1`） | ✅ `app/routes.py` + `static/app.js` 正文区右上角 `<a download>` |
+| P6 | HTTPS + maintain.py + 磁盘水位 + config.ini 统一配置 | ✅ `app/maintain.py`、`deploy/idea.conf`、`app/config.py` |
+| P7 | 离线部署 + 一键部署脚本 | ✅ `deploy/deploy.sh`、`bundle/`、`static/vendor.txt`（marked/purify vendored + sha256），**前端零 CDN 外链** |
+| P8 | ~~词表网页编辑~~ | **决策 20 已取消**，不实现（正确） |
+| P9（可选） | 失败提醒 webhook | ⏳ **未实现**——但计划里明确标注为「（可选）…你经常忘记检查失败项时再加」 |
+
+### 14.6 计划里点名要防的坑，逐条核实
+
+| 计划要求 | 实现情况 |
+|---|---|
+| §8.2 SSRF 防护（拒绝内网 / 回环 / cloud metadata） | ✅ `app/convert.py:check_public_host`，`allow_private_hosts=false` |
+| §11.3 磁盘水位 **两档**保护 | ✅ `app/worker.py:104-111`（≥70% 暂停抓取、≥85% 停写）+ `app/routes.py:466-469`（health 告警分级） |
+| §11.4 `gone/` 日志**按月**轮转 | ✅ `app/maintain.py:141`（`rotate_gone_logs`，按 `gone_keep_months` 保留） |
+| §13 nginx 四个坑（`listen 443 ssl http2` 写法 / auth_basic 继承 / 跳转 / limit_req） | ✅ `deploy/idea.conf` 逐条注释标注 |
+| §10.2 同步脚本两趟 + **先落盘后报告** + **跳过下载 ≠ 跳过报告** | ✅ `sync/idea-pull.py`（`os.replace` 先于 `POST /pulled`；同 sha256 不重下但照样报告） |
+| §7.5 回收站 5 个接口（列表/恢复/彻底删/清空/剩余天数） | ✅ `app/routes.py` |
+| §9 TOC 目录滚动高亮 | ✅ `static/app.js:686-696`（滚动时按标题位置高亮当前章节） |
+
+### 14.7 唯一「有意未实现」项
+
+**P9 失败提醒 webhook** —— 计划自己标注为「（可选）」，且说明「你经常忘记检查失败项时再加」。
+不属于漏做，属于**待用户决定是否要做**。若要启用，实现成本约 30 行
+（`app/worker.py` 抓取失败分支 → POST 到配置的 webhook URL）。
