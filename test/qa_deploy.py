@@ -168,6 +168,13 @@ if [ -n "$cert_line" ] && [ -n "$ufw_line" ] && [ "$cert_line" -lt "$ufw_line" ]
 else
     echo "FAIL certbot($cert_line) 不在 ufw($ufw_line) 之前"; fail=$((fail+1))
 fi
+# 9m. nginx(www-data) 必须能穿越 $APP 并读到 static/
+#     否则 health 正常但 / 与 /app.js 全是 403（Permission denied）。
+if grep -q 'chmod 751 "\$APP"' deploy.sh && grep -q 'a+rX "\$APP/static"' deploy.sh && grep -q 'go-w "\$APP/static"' deploy.sh; then
+    echo "OK   /srv/idea 对 other 可穿越、static 可读（nginx 不会 403）"; pass=$((pass+1))
+else
+    echo "FAIL /srv/idea 仍是 750 或 static 未放开——nginx(www-data) 会 403"; fail=$((fail+1))
+fi
 
 echo ""
 echo "=== 10. nginx 配置的关键约束 ==="

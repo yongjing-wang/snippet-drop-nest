@@ -105,8 +105,17 @@ install -m 600 -o idea -g idea "$SRC/config.ini" "$APP/app/config.ini"
 
 chown -R idea:idea "$APP"
 # data/ 和 logs/ 必须 idea 可写（写入全靠 os.replace，目录不可写就抓不了）
-chmod 750 "$APP" "$APP/data" "$APP/data/queue" "$APP/data/done" \
+chmod 750 "$APP/data" "$APP/data/queue" "$APP/data/done" \
            "$APP/data/failed" "$APP/data/gone" "$APP/logs"
+# ⚠️ $APP 不能是 750：nginx worker 跑在 www-data，而 idea 账户的文件
+#    在 750 下对「other」完全不可达 → / 和 /app.js 直接 403
+#    （Permission denied，见 /var/log/nginx/error.log）。
+#    这里给 other 只留 +x（可穿越），不给读目录列表的权限；
+#    static/ 是公开资源，单独放开读权限。
+chmod 751 "$APP"
+chmod -R a+rX "$APP/static"
+# tar 从 Windows 带过来的是 777/666，去掉 group/other 的写位，收紧到 755/644
+chmod -R go-w "$APP/static"
 
 # 1c. 用 config.ini 里的凭据生成 .htpasswd（非交互）——这就是表里的第 7 步。
 #     决策 17：用户名密码只写在 config.ini 里；.htpasswd 是它生成出来的**哈希文件**，
@@ -409,6 +418,14 @@ if [ -f "$CERT" ]; then
     note "HTTPS（带 Basic Auth）：$(curl -fsS -u "$CFG_USER:$CFG_PASS" "https://$CFG_DOMAIN/api/health" || echo '!! 不通')"
 fi
 note "静态页无鉴权头时应 401：$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$CFG_PORT/" 2>/dev/null || true)（走 nginx 才有 401）"
+
+# nginx 读不读得到 static/ 只能从外部验证：API 通不代表静态资源通
+# （曾经出现 health=ok 但 / 与 /app.js 全是 403）。
+if [ -f "$CERT" ]; then
+    STATIC_CODE=$(curl -s -o /dev/null -w '%{http_code}' -u "$CFG_USER:$CFG_PASS" "https://$CFG_DOMAIN/" || true)
+    note "静态页（HTTPS + 鉴权）：HTTP $STATIC_CODE"
+    [ "$STATIC_CODE" = "200" ] || die "静态页不是 200（多半是 nginx 读不到 $APP/static：查 /var/log/nginx/error.log 的 Permission denied）"
+fi
 
 if curl -fsS "http://127.0.0.1:$CFG_PORT/api/health" >/dev/null; then
     echo
