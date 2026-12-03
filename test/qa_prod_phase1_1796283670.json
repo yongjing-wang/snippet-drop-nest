@@ -1,0 +1,1077 @@
+{
+ "base": "https://idea.flexpal.com.cn",
+ "ts": 1796283670,
+ "results": [
+  {
+   "group": "鉴权",
+   "name": "无 Host 的裸请求不得被当作本机流量（应 401）",
+   "ok": true,
+   "skip": false,
+   "expected": "401（落到带 auth_basic 的 server 块）",
+   "actual": "'HTTP/1.1 401 Unauthorized'",
+   "severity": "严重"
+  },
+  {
+   "group": "鉴权",
+   "name": "/ 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/ 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/index.html 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/index.html 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/app.js 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/app.js 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/health 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/health 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/stats 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/stats 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/trash 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/trash 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/items 无凭据 → 401",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/items 有凭据 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/links 无凭据 → 401（auth_basic 先于路由）",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | WWW-Authenticate: 'Basic realm=\"idea\"'",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/links 有凭据 GET → 404（该端点仅 POST，见 routes.py:81）",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "/api/links 无凭据 POST → 401（空数组也不给进应用）",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "错误口令 → 401 且不泄漏应用响应",
+   "ok": true,
+   "skip": false,
+   "expected": "401",
+   "actual": "401 | len=172",
+   "severity": "一般"
+  },
+  {
+   "group": "鉴权",
+   "name": "手工拼的 Authorization 头被透传（nginx→app）",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200 | body={\"status\":\"ok\",\"queue\":0,\"done\":0,\"pulled\":0,\"failed\":0,\"trash\":0,\"disk_pct\":19,\"mem_mb\":109,\"tls_days_left\":null}",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/ → 200 且 Content-Type 合理",
+   "ok": true,
+   "skip": false,
+   "expected": "200 + 正确 Content-Type",
+   "actual": "200 | text/html | 14196B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/app.js → 200 且 Content-Type 合理",
+   "ok": true,
+   "skip": false,
+   "expected": "200 + 正确 Content-Type",
+   "actual": "200 | application/javascript | 53822B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/app.css → 200 且 Content-Type 合理",
+   "ok": true,
+   "skip": false,
+   "expected": "200 + 正确 Content-Type",
+   "actual": "200 | text/css | 37109B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/marked.min.js → 200 且 Content-Type 合理",
+   "ok": true,
+   "skip": false,
+   "expected": "200 + 正确 Content-Type",
+   "actual": "200 | application/javascript | 57464B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/purify.min.js → 200 且 Content-Type 合理",
+   "ok": true,
+   "skip": false,
+   "expected": "200 + 正确 Content-Type",
+   "actual": "200 | application/javascript | 30839B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/app.js 线上 == 本地 app.js（sha256）",
+   "ok": true,
+   "skip": false,
+   "expected": "sha256:d76a96f1308cb5062f267c820e0465a8026b8d189e0250d39c1ab00fa1180e8b len=53822",
+   "actual": "sha256:d76a96f1308cb5062f267c820e0465a8026b8d189e0250d39c1ab00fa1180e8b len=53822",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/app.css 线上 == 本地 app.css（sha256）",
+   "ok": true,
+   "skip": false,
+   "expected": "sha256:e1fea236195e241a1a8aed30c3d4e8b626f47ee611ab5fa298fcacdbd570d6de len=37109",
+   "actual": "sha256:e1fea236195e241a1a8aed30c3d4e8b626f47ee611ab5fa298fcacdbd570d6de len=37109",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/index.html 线上 == 本地 index.html（sha256）",
+   "ok": true,
+   "skip": false,
+   "expected": "sha256:d12bbd5105e10b8c5065093a25437023d7b2f989a77164a44db7e75bd32bb4a5 len=14196",
+   "actual": "sha256:d12bbd5105e10b8c5065093a25437023d7b2f989a77164a44db7e75bd32bb4a5 len=14196",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/items.html 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/item.html 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/submit.html 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/fetch.js 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/item.js 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/favicon.svg 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "/app.js.map 不应作为静态文件暴露",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | 146B",
+   "severity": "一般"
+  },
+  {
+   "group": "静态",
+   "name": "静态资源显式声明 Cache-Control",
+   "ok": true,
+   "skip": false,
+   "expected": "非空（长缓存或 no-cache 都可接受，但不能没声明）",
+   "actual": "Cache-Control: 'no-store' | ETag: '\"6b11022b-90f5\"'",
+   "severity": "建议"
+  },
+  {
+   "group": "契约",
+   "name": "/api/health 字段齐全（trash 在内）",
+   "ok": true,
+   "skip": false,
+   "expected": "含 ['disk_pct', 'done', 'failed', 'mem_mb', 'pulled', 'queue', 'status', 'tls_days_left', 'trash']",
+   "actual": "keys=['disk_pct', 'done', 'failed', 'mem_mb', 'pulled', 'queue', 'status', 'tls_days_left', 'trash']",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "health.trash 字段存在（回收站计数）",
+   "ok": true,
+   "skip": false,
+   "expected": "存在",
+   "actual": "trash=0",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "health.disk_pct 为数值（磁盘水位）",
+   "ok": true,
+   "skip": false,
+   "expected": "int",
+   "actual": "disk_pct=19 (int)",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "health.mem_mb 为数值（进程内存）",
+   "ok": true,
+   "skip": false,
+   "expected": "int",
+   "actual": "mem_mb=109",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "tls_days_left 为 null 属正常（TLS 由 nginx 终止）",
+   "ok": true,
+   "skip": false,
+   "expected": "None",
+   "actual": "None",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "health.status 正常（ok / degraded）",
+   "ok": true,
+   "skip": false,
+   "expected": "ok|degraded",
+   "actual": "status='ok' warning=None",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "数据目录为空（queue/done/pulled/failed/trash 全 0）",
+   "ok": true,
+   "skip": false,
+   "expected": "全 0",
+   "actual": "queue=0 done=0 pulled=0 failed=0 trash=0",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "/api/trash 字段齐全（items/total/limit/offset）",
+   "ok": true,
+   "skip": false,
+   "expected": "含 ['items', 'limit', 'offset', 'total']",
+   "actual": "keys=['items', 'limit', 'offset', 'total']",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "trash.total 与 items 长度一致",
+   "ok": true,
+   "skip": false,
+   "expected": "0",
+   "actual": "total=0 items=0",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "/api/stats 字段齐全",
+   "ok": true,
+   "skip": false,
+   "expected": "含 ['disk_pct', 'done', 'failed', 'gone_logs', 'newest', 'oldest', 'pulled', 'queue', 'total_words', 'trash']",
+   "actual": "keys=['disk_pct', 'done', 'failed', 'gone_logs', 'newest', 'oldest', 'pulled', 'queue', 'total_words', 'trash']",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "stats 与 health 的计数自洽（done/pulled/failed/trash）",
+   "ok": true,
+   "skip": false,
+   "expected": "两接口计数一致",
+   "actual": "done: stats=0 health=0 | pulled: stats=0 health=0 | failed: stats=0 health=0 | trash: stats=0 health=0",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "/api/items 字段齐全（items/total/limit/offset）",
+   "ok": true,
+   "skip": false,
+   "expected": "齐全",
+   "actual": "keys=['items', 'limit', 'offset', 'total'] total=0 ids=[]",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "空库时 /api/items/<id> → 404（无条目可取，目标状态）",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | {\"detail\":\"没有这一条\"}",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "不存在的 id → 404",
+   "ok": true,
+   "skip": false,
+   "expected": "404",
+   "actual": "404 | {\"detail\":\"没有这一条\"}",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "回收站为空时 total=0 且 items=[]（目标状态）",
+   "ok": true,
+   "skip": false,
+   "expected": "total=0 items=[]",
+   "actual": "total=0 len(items)=0",
+   "severity": "一般"
+  },
+  {
+   "group": "契约",
+   "name": "/api/ 返回接口索引",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200 | {\"name\":\"idea 采集站\",\"api\":[\"POST /api/links\",\"GET /api/items\",\"GET /api/items/<id>\",\"PATCH /api/items/<id>/tags\",\"PATCH /api/items/<id>/title\",\"POST /api/items/<",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "浏览器带凭据访问首页 → 200",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "提交框（#submit-urls）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "提交按钮（#submit-btn）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "列表容器（#list）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "阅读区（#viewer）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "正文容器（#view-content）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "TOC 目录（#toc）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "TOC 列表（#toc-list）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "回收站按钮（#trash-btn）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "回收站弹窗（#trash-modal）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "回收站列表（#trash-list）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "批量按钮（#batch-btn）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "批量工具条（#batch-bar）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "批量删除（#batch-delete）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "标签弹窗（#tag-modal）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "标签输入框（#tag-input）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "状态筛选（#filter-tabs）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "侧栏拖拽条（#resizer）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "阅读进度（#read-progress）存在",
+   "ok": true,
+   "skip": false,
+   "expected": ">=1",
+   "actual": "1 个",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "提交框默认高度 ≥ 60px（未被压成一行）",
+   "ok": true,
+   "skip": false,
+   "expected": ">=60px",
+   "actual": "h=78px w=387px",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "[hidden]{display:none !important} 规则在线上生效（显示冲突不复现）",
+   "ok": true,
+   "skip": false,
+   "expected": "存在 [hidden] 规则",
+   "actual": "True",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "初始带 hidden 的元素 computed display 均为 none",
+   "ok": true,
+   "skip": false,
+   "expected": "全部 none",
+   "actual": "{\"#viewer\": \"hidden:none\", \"#trash-modal\": \"hidden:none\", \"#tag-modal\": \"hidden:none\", \"#batch-bar\": \"hidden:none\", \"#viewer-empty\": \"shown:flex\"}",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "未打开条目时占位提示 #viewer-empty 可见（display 非 none）",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "shown:flex",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "点击回收站按钮打开弹窗",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "#trash-modal visible=True",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "关闭按钮关闭回收站弹窗",
+   "ok": true,
+   "skip": false,
+   "expected": "不可见",
+   "actual": "visible=False",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "批量模式按钮显示批量工具条",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "#batch-bar visible=True",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "空库时显示空状态提示 #list-empty",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "visible=True",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "空库时阅读区显示占位 #viewer-empty",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "visible=True",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "空库时没有 TOC 条目",
+   "ok": true,
+   "skip": false,
+   "expected": "0 条",
+   "actual": "0 条",
+   "severity": "一般"
+  },
+  {
+   "group": "前端",
+   "name": "空库时提交框仍可用（用户能马上提交第一条）",
+   "ok": true,
+   "skip": false,
+   "expected": "可见",
+   "actual": "输入框=True 按钮=True",
+   "severity": "严重"
+  },
+  {
+   "group": "前端",
+   "name": "整页无 JS 异常 / console.error",
+   "ok": true,
+   "skip": false,
+   "expected": "0 条",
+   "actual": "0 条：",
+   "severity": "严重"
+  },
+  {
+   "group": "安全头",
+   "name": "/ → X-Frame-Options: DENY",
+   "ok": true,
+   "skip": false,
+   "expected": "DENY",
+   "actual": "DENY",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/ → X-Content-Type-Options: nosniff",
+   "ok": true,
+   "skip": false,
+   "expected": "nosniff",
+   "actual": "nosniff",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/ → Referrer-Policy: no-referrer",
+   "ok": true,
+   "skip": false,
+   "expected": "no-referrer",
+   "actual": "no-referrer",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.js → X-Frame-Options: DENY",
+   "ok": true,
+   "skip": false,
+   "expected": "DENY",
+   "actual": "DENY",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.js → X-Content-Type-Options: nosniff",
+   "ok": true,
+   "skip": false,
+   "expected": "nosniff",
+   "actual": "nosniff",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.js → Referrer-Policy: no-referrer",
+   "ok": true,
+   "skip": false,
+   "expected": "no-referrer",
+   "actual": "no-referrer",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.css → X-Frame-Options: DENY",
+   "ok": true,
+   "skip": false,
+   "expected": "DENY",
+   "actual": "DENY",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.css → X-Content-Type-Options: nosniff",
+   "ok": true,
+   "skip": false,
+   "expected": "nosniff",
+   "actual": "nosniff",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/app.css → Referrer-Policy: no-referrer",
+   "ok": true,
+   "skip": false,
+   "expected": "no-referrer",
+   "actual": "no-referrer",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/health → X-Frame-Options: DENY",
+   "ok": true,
+   "skip": false,
+   "expected": "DENY",
+   "actual": "DENY",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/health → X-Content-Type-Options: nosniff",
+   "ok": true,
+   "skip": false,
+   "expected": "nosniff",
+   "actual": "nosniff",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/health → Referrer-Policy: no-referrer",
+   "ok": true,
+   "skip": false,
+   "expected": "no-referrer",
+   "actual": "no-referrer",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/items → X-Frame-Options: DENY",
+   "ok": true,
+   "skip": false,
+   "expected": "DENY",
+   "actual": "DENY",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/items → X-Content-Type-Options: nosniff",
+   "ok": true,
+   "skip": false,
+   "expected": "nosniff",
+   "actual": "nosniff",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "/api/items → Referrer-Policy: no-referrer",
+   "ok": true,
+   "skip": false,
+   "expected": "no-referrer",
+   "actual": "no-referrer",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "HTML 的 Cache-Control 含 no-store",
+   "ok": true,
+   "skip": false,
+   "expected": "含 no-store",
+   "actual": "Cache-Control: 'no-store'",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "API 响应未被缓存（不得含 max-age）",
+   "ok": true,
+   "skip": false,
+   "expected": "无 max-age",
+   "actual": "Cache-Control: None",
+   "severity": "建议"
+  },
+  {
+   "group": "安全头",
+   "name": "server_tokens off（Server 头不含版本号）",
+   "ok": true,
+   "skip": false,
+   "expected": "nginx（无版本号）",
+   "actual": "Server: 'nginx'",
+   "severity": "一般"
+  },
+  {
+   "group": "安全头",
+   "name": "无 CSP（与方案一致，仅作记录）",
+   "ok": true,
+   "skip": false,
+   "expected": "无 CSP",
+   "actual": "CSP=None",
+   "severity": "建议"
+  },
+  {
+   "group": "跳转",
+   "name": "http:// → 301",
+   "ok": true,
+   "skip": false,
+   "expected": "301",
+   "actual": "301",
+   "severity": "一般"
+  },
+  {
+   "group": "跳转",
+   "name": "Location 指向 https 同址（保留 host 与路径）",
+   "ok": true,
+   "skip": false,
+   "expected": "https://idea.flexpal.com.cn/…",
+   "actual": "Location: 'https://idea.flexpal.com.cn/'",
+   "severity": "严重"
+  },
+  {
+   "group": "跳转",
+   "name": "Location 不带端口（不得出现 :8000/:80）",
+   "ok": true,
+   "skip": false,
+   "expected": "无端口后缀",
+   "actual": "Location: 'https://idea.flexpal.com.cn/'",
+   "severity": "严重"
+  },
+  {
+   "group": "跳转",
+   "name": "http:///api/* 也 301 且保留完整 URI",
+   "ok": true,
+   "skip": false,
+   "expected": "301",
+   "actual": "301 → 'https://idea.flexpal.com.cn/api/health'",
+   "severity": "一般"
+  },
+  {
+   "group": "跳转",
+   "name": "ACME 挑战路径不被跳转（certbot 续期可用）",
+   "ok": true,
+   "skip": false,
+   "expected": "200/404 而非 301",
+   "actual": "404 | Location: None",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "认证突发出现 503（limit_req 生效）",
+   "ok": true,
+   "skip": false,
+   "expected": ">0 个 503",
+   "actual": "503×94 / 200",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "限流先放行了一批再拒（burst 缓冲存在，不是第 1 个就拒）",
+   "ok": true,
+   "skip": false,
+   "expected": "≥20 个先通过",
+   "actual": "通过 41 个后开始 503",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "开环突发连接层错误率 ≤2%（既有主机网络抖动，非限流问题）",
+   "ok": true,
+   "skip": false,
+   "expected": "≤2%",
+   "actual": "0/200 = 0.0%",
+   "severity": "建议"
+  },
+  {
+   "group": "限制",
+   "name": "实测 rate 与 deploy/idea.conf 的 rate=10r/s 一致（7~14）",
+   "ok": true,
+   "skip": false,
+   "expected": "7~14 r/s",
+   "actual": "9.92 r/s",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "实测 burst 与 deploy/idea.conf 的 burst=30 一致（20~42）",
+   "ok": true,
+   "skip": false,
+   "expected": "20~42",
+   "actual": "30.8",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "匿名突发 503 与 401 共存（未授权请求同样占桶 → 限流早于鉴权）",
+   "ok": true,
+   "skip": false,
+   "expected": "同时出现 503 与 401",
+   "actual": "503×40 401×110",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "突发后单请求恢复 200（可恢复，非永久封禁）",
+   "ok": true,
+   "skip": false,
+   "expected": "200",
+   "actual": "200",
+   "severity": "一般"
+  },
+  {
+   "group": "限制",
+   "name": "持续 40 次 @≈8r/s 全部 200（同步脚本节奏不被误伤）",
+   "ok": true,
+   "skip": false,
+   "expected": "40/40",
+   "actual": "40/40 | 分布={\"200\": 40}",
+   "severity": "建议"
+  },
+  {
+   "group": "限制",
+   "name": "3MiB 请求体 → 413（client_max_body_size 2m 生效）",
+   "ok": true,
+   "skip": false,
+   "expected": "413",
+   "actual": "413 | Server: 'nginx' | <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1><",
+   "severity": "一般"
+  },
+  {
+   "group": "健康",
+   "name": "关键端点全部 200 且延迟 < 3s",
+   "ok": true,
+   "skip": false,
+   "expected": "200 & <3000ms",
+   "actual": "/ 42ms/200 | /api/health 27ms/200 | /api/stats 24ms/200 | /api/items 13ms/200 | /app.js 39ms/200",
+   "severity": "一般"
+  },
+  {
+   "group": "健康",
+   "name": "TLS 证书受信且未过期",
+   "ok": true,
+   "skip": false,
+   "expected": "verify 通过",
+   "actual": "verify=OK | issuer=Let's Encrypt/YR1 | notAfter=Mar  3 05:02:47 2027 GMT",
+   "severity": "一般"
+  },
+  {
+   "group": "健康",
+   "name": "服务器进程状态（systemctl / journalctl / free / df）",
+   "ok": false,
+   "skip": true,
+   "expected": "SSH 可登录",
+   "actual": "SSH 22 可达但 BatchMode 公钥认证被拒（Permission denied (publickey,password)），无口令无法执行服务器侧命令；替代证据：/api/health 的 mem_mb + disk_pct",
+   "severity": "一般"
+  }
+ ]
+}

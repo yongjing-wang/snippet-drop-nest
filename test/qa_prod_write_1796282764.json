@@ -1,0 +1,336 @@
+{
+  "target": "https://idea.flexpal.com.cn",
+  "when": 1796282764,
+  "results": [
+    {
+      "group": "提交",
+      "name": "空 urls 数组 → 400（routes.py:91 没有可提交的链接）",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"没有可提交的链接\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "提交",
+      "name": "21 条 URL（> max_urls=20）→ 400",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"一次最多 20 条（收到 21 条）\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "提交",
+      "name": "ftp/file/javascript 三种非法 scheme → 全部 rejected（200）",
+      "ok": true,
+      "expected": "200 且 rejected=3、accepted=0",
+      "actual": "200 | rejected=3 accepted=0 | {\"accepted\":[],\"duplicated\":[],\"rejected\":[{\"url\":\"ftp://example.org/x\",\"reason\":\"unsupported_scheme\"},{\"url\":\"file:///etc/passwd\",\"reason\":\"unsupported_scheme\"},{\"url\":\"javascript:alert(1)\",\"reason\":\"unsupported_scheme\"}]}",
+      "severity": "一般"
+    },
+    {
+      "group": "提交",
+      "name": "host 无点（localhost）→ rejected/invalid_url",
+      "ok": true,
+      "expected": "rejected 且 reason=invalid_url",
+      "actual": "200 | {\"accepted\":[],\"duplicated\":[],\"rejected\":[{\"url\":\"https://localhost/x\",\"reason\":\"invalid_url\"}]}",
+      "severity": "一般"
+    },
+    {
+      "group": "提交",
+      "name": "新链接被接受（accepted=1）",
+      "ok": true,
+      "expected": "200 且 accepted=1",
+      "actual": "200 | {\"accepted\":[{\"id\":\"20261203-152557-7be2\",\"url\":\"https://docs.tinyusb.org/en/latest?qa_probe=1796282757\"}],\"duplicated\":[],\"rejected\":[]}",
+      "severity": "一般"
+    },
+    {
+      "group": "提交",
+      "name": "同一链接重复提交 → duplicated（不产生新条目）",
+      "ok": true,
+      "expected": "duplicated 且 id 相同",
+      "actual": "200 | {\"accepted\":[],\"duplicated\":[{\"id\":\"20261203-152557-7be2\",\"status\":\"queue\"}],\"rejected\":[]}",
+      "severity": "一般"
+    },
+    {
+      "group": "抓取",
+      "name": "链接在 120s 内被抓取到终态（done / failed）",
+      "ok": true,
+      "expected": "done/failed",
+      "actual": "done",
+      "severity": "一般"
+    },
+    {
+      "group": "抓取",
+      "name": "正文已抓到（front-matter source 正确、words≥100、有 sha256）",
+      "ok": true,
+      "expected": "source 正确且 words≥100",
+      "actual": "200 | words=1298 source='https://docs.tinyusb.org/en/latest?qa_probe=1796282757' title='TinyUSB¶'",
+      "severity": "一般"
+    },
+    {
+      "group": "正文",
+      "name": "GET /api/items/<id> 返回完整 markdown（含 front-matter）",
+      "ok": true,
+      "expected": "200 且含 front-matter",
+      "actual": "200 | Content-Type='text/markdown; charset=utf-8' | 长度=10889",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "DELETE /api/items/<id> → 200（移入回收站，非删正文）",
+      "ok": true,
+      "expected": "200",
+      "actual": "200 | {\"ok\":true,\"id\":\"20261203-152557-7be2\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "移入回收站后 /api/items/<id> → 404（正文不再出现在 done/）",
+      "ok": true,
+      "expected": "404",
+      "actual": "404",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "回收站列表包含该条目",
+      "ok": true,
+      "expected": "包含",
+      "actual": "total=1 | [{\"id\": \"20261203-152557-7be2\", \"title\": \"TinyUSB¶\", \"source\": \"https://docs.tinyusb.org/en/latest?qa_probe=1796282757\", \"domain\": \"docs.tinyusb.org\", \"created\": \"2026-12-03T15:25:57+08:00\", \"words\": 1298, \"original_state\": \"done\", \"pulled\": false, \"trashed_at\": \"2026-12-03T15:26:03+08:00\", \"days_le",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "回收站条目含 days_left（距自动清理天数）",
+      "ok": true,
+      "expected": "存在",
+      "actual": "days_left=30",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "days_left ≤ trash_keep_days=30 且 ≥ 0",
+      "ok": true,
+      "expected": "0~30",
+      "actual": "30",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "original_state == done（来源状态被记录）",
+      "ok": true,
+      "expected": "done",
+      "actual": "done",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "trashed_at 非空（删除时间被记录）",
+      "ok": true,
+      "expected": "非空",
+      "actual": "2026-12-03T15:26:03+08:00",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "POST /api/trash/<id>/restore → 200 且 ok=true",
+      "ok": true,
+      "expected": "200 / ok=true",
+      "actual": "200 | {\"ok\":true,\"id\":\"20261203-152557-7be2\",\"state\":\"done\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复后 state 回 done",
+      "ok": true,
+      "expected": "done",
+      "actual": "done",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复后 /api/items/<id> 又能取到（200，含 front-matter）",
+      "ok": true,
+      "expected": "200 且能解析出 sha256",
+      "actual": "200 | sha256='b3c89652c853ce367577cfa28d892fb98c580963f45c53cf299c430b7d99f0ff' | 长度=10889",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复后 /api/items 列表里 state == done",
+      "ok": true,
+      "expected": "done",
+      "actual": "done",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复后正文 sha256 与入回收站前一致",
+      "ok": true,
+      "expected": "一致",
+      "actual": "恢复后='b3c89652c853ce367577cfa28d892fb98c580963f45c53cf299c430b7d99f0ff' 恢复前='b3c89652c853ce367577cfa28d892fb98c580963f45c53cf299c430b7d99f0ff'",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复后回收站列表不再包含它",
+      "ok": true,
+      "expected": "不包含",
+      "actual": "total=0",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "第二次 DELETE /api/items/<id> → 200（再次入回收站）",
+      "ok": true,
+      "expected": "200",
+      "actual": "200",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "DELETE /api/trash/<id> → 200（彻底删除正文，不可恢复）",
+      "ok": true,
+      "expected": "200",
+      "actual": "200 | {\"ok\":true,\"id\":\"20261203-152557-7be2\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "彻底删除后回收站不再包含它",
+      "ok": true,
+      "expected": "不包含",
+      "actual": "total=0",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "彻底删除后 /api/items/<id> → 404",
+      "ok": true,
+      "expected": "404",
+      "actual": "404",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "彻底删除不存在的 id → 404",
+      "ok": true,
+      "expected": "404",
+      "actual": "404 | {\"detail\":\"回收站里没有这一条\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "恢复不存在的 id → 404",
+      "ok": true,
+      "expected": "404",
+      "actual": "404 | {\"detail\":\"回收站里没有这一条\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "格式合法但不存在的 id → 404（不是 400）",
+      "ok": true,
+      "expected": "404",
+      "actual": "404 | {\"detail\":\"没有这一条\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "非法 id（含空格）→ 400（_check_id 拦截）",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"非法的 id\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "非法 id（含问号）→ 400（_check_id 拦截）",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"非法的 id\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "非法 id（长度 65 > 64）→ 400（_check_id 拦截）",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"非法的 id\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "含斜杠的 id（含斜杠）→ 405（被静态挂载拦下，非 _check_id）",
+      "ok": true,
+      "expected": "405",
+      "actual": "405 | {\"detail\":\"Method Not Allowed\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "含斜杠的 id（含路径穿越 ..）→ 405（被静态挂载拦下，非 _check_id）",
+      "ok": true,
+      "expected": "405",
+      "actual": "405 | {\"detail\":\"Method Not Allowed\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "路径穿越读文件被拒且无内容泄露（多层穿越）",
+      "ok": true,
+      "expected": "4xx 且无敏感内容",
+      "actual": "404 | body[548B] 泄露=False",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "路径穿越读文件被拒且无内容泄露（直连 /etc/passwd）",
+      "ok": true,
+      "expected": "4xx 且无敏感内容",
+      "actual": "404 | body[548B] 泄露=False",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "路径穿越读文件被拒且无内容泄露（穿越读 config.ini）",
+      "ok": true,
+      "expected": "4xx 且无敏感内容",
+      "actual": "404 | body[548B] 泄露=False",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "非法 id 调 DELETE /api/trash/<id> → 400",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"非法的 id\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "回收站",
+      "name": "非法 id 调 POST /api/trash/<id>/restore → 400",
+      "ok": true,
+      "expected": "400",
+      "actual": "400 | {\"detail\":\"非法的 id\"}",
+      "severity": "一般"
+    },
+    {
+      "group": "清理",
+      "name": "本脚本创建的条目已全部从 /api/items 消失",
+      "ok": true,
+      "expected": "0 条残留",
+      "actual": "残留 0 条：[]",
+      "severity": "一般"
+    },
+    {
+      "group": "清理",
+      "name": "本脚本创建的条目已全部从 /api/trash 消失",
+      "ok": true,
+      "expected": "0 条残留",
+      "actual": "残留 0 条：[]",
+      "severity": "一般"
+    }
+  ],
+  "passed": 41,
+  "failed": 0
+}
