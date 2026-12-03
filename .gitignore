@@ -37,5 +37,6 @@ venv/
 # ── 编辑器 / 系统 ─────────────────────────────────────────
 .vscode/
 .idea/
+.openchamber/
 .DS_Store
 Thumbs.db
