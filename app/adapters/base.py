@@ -18,10 +18,20 @@ ExtractResult:
 import json
 import os
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+
+# Windows 上的 Python 默认没有系统 CA（ssl.get_default_verify_paths().cafile 为 None），
+# 会让所有 HTTPS 抓取报 CERTIFICATE_VERIFY_FAILED。用 certifi 的 CA 兜底；
+# Linux 上装了 certifi 也同样受益（不再依赖系统证书是否齐备）。
+try:
+    import certifi
+    _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except Exception:  # 没装 certifi 就退回默认上下文
+    _SSL_CTX = ssl.create_default_context()
 
 # 固定 Chrome UA —— Firefox 121 和 trafilatura 默认 UA 在豆包上拿不到正文（§6.6.1）。
 # 但微信分享页需要微信 iOS UA（元宝），所以保留一个可覆盖的常量。
@@ -126,7 +136,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+_NO_REDIRECT_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_SSL_CTX), _NoRedirect
+)
+_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_SSL_CTX)
+)
 
 
 def http(url, body=None, headers=None, timeout=None, method=None,
@@ -162,7 +177,7 @@ def http(url, body=None, headers=None, timeout=None, method=None,
     if want_location:
         opener = _NO_REDIRECT_OPENER.open
     else:
-        opener = urllib.request.urlopen
+        opener = _OPENER.open
     raw = b""
     try:
         with opener(req, timeout=timeout) as r:
