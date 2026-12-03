@@ -5,7 +5,8 @@
   2. `failed/` **数量上限 50 条** → 删最旧的失败条目（§11.7，不写 gone）
   3. 磁盘水位 > 85% → 强制清理（先删最旧的已拉走条目，不够再删未拉走的）
   4. `gone/` 日志按月轮转保留 12 个；清理残留的 `done/*.tmp` / `failed/*.tmp`
-  5. 检查 TLS 证书剩余天数，少于 15 天就告警
+  5. 回收站（`trash/`）里超过 `trash_keep_days`（默认 30 天）的条目彻底删除
+  6. 检查 TLS 证书剩余天数，少于 15 天就告警
 
 ⚠️ 第 1、2 条都是**数量上限**，**没有一条是"超期 N 天"**（决策 12）。
 
@@ -206,6 +207,7 @@ def run_all(cfg=None, dry_run=False):
         "failed_removed": enforce_failed_limit(cfg, dry_run=dry_run),
         "disk": enforce_disk_limit(cfg, dry_run=dry_run),
         "gone_removed": rotate_gone_logs(cfg, dry_run=dry_run),
+        "trash_removed": store.cleanup_trash(cfg, dry_run=dry_run),
         "tmp_removed": cleanup_temp_files(cfg),
         "disk_pct": store.disk_usage_pct(cfg.data_dir),
     }

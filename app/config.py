@@ -45,6 +45,7 @@ DEFAULTS = {
         "disk_pause_pct": "70",
         "disk_clean_pct": "85",
         "gone_keep_months": "12",
+        "trash_keep_days": "30",
         "min_content_chars": "100",
         "max_body_bytes": "5242880",
     },
@@ -117,6 +118,7 @@ class Config:
         self.done_dir = os.path.join(self.data_dir, "done")
         self.failed_dir = os.path.join(self.data_dir, "failed")
         self.gone_dir = os.path.join(self.data_dir, "gone")
+        self.trash_dir = os.path.join(self.data_dir, "trash")
 
         # ---- 上限值 ----
         self.ring_limit = self._int("limits", "ring_limit")
@@ -126,6 +128,7 @@ class Config:
         self.disk_pause_pct = self._int("limits", "disk_pause_pct")
         self.disk_clean_pct = self._int("limits", "disk_clean_pct")
         self.gone_keep_months = self._int("limits", "gone_keep_months")
+        self.trash_keep_days = self._int("limits", "trash_keep_days")
         self.min_content_chars = self._int("limits", "min_content_chars")
         self.max_body_bytes = self._int("limits", "max_body_bytes")
 
@@ -176,7 +179,7 @@ class Config:
     def ensure_dirs(self):
         """建好所有目录（幂等）。"""
         for d in (self.data_dir, self.queue_dir, self.done_dir,
-                  self.failed_dir, self.gone_dir, self.log_dir):
+                  self.failed_dir, self.gone_dir, self.trash_dir, self.log_dir):
             os.makedirs(d, exist_ok=True)
 
 

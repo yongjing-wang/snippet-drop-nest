@@ -9,7 +9,11 @@
     PATCH  /api/items/<id>/title {title:"..."} → {"ok":true}
     POST   /api/items/<id>/pulled
     POST   /api/items/<id>/retry
-    DELETE /api/items/<id>?force=1
+    DELETE /api/items/<id>       → 移入回收站（trash/），不删正文
+    GET    /api/trash?limit=&offset= → {items, total, limit, offset}
+    POST   /api/trash/<id>/restore → 从回收站恢复
+    DELETE /api/trash/<id>       → 彻底删除（真的删正文）
+    DELETE /api/trash            → 清空回收站
     GET    /api/health
     GET    /api/stats
 
@@ -329,12 +333,11 @@ def retry_item(id: str):
 
 @router.delete("/api/items/{id}")
 def delete_item(id: str, force: int = Query(default=0)):
-    """手动删一条。
+    """把一条移进回收站（**不区分是否拉走，全部可删**）。
 
-    ⚠️ **未拉走的条目必须显式带 ?force=1**——手动删除不能绕过
-    "没收到就不删"这条底线（§7.5）。自动删除（环形上限）只删已拉走的。
-
-    顺序：先写 gone 日志，再删文件（§11.5）。
+    正文不在这里删——移到 data/trash/，30 天后由 maintain 自动清理；
+    在回收站里手动删除才是真的删正文。
+    `force` 参数保留只为兼容旧调用，不再作为门槛。
     """
     _check_id(id)
     cfg = _cfg()
@@ -342,28 +345,97 @@ def delete_item(id: str, force: int = Query(default=0)):
     if where is None:
         raise HTTPException(status_code=404, detail="没有这一条")
 
-    if where == "done":
-        pulled = store.is_pulled(cfg.done_dir, id)
-        if not pulled and not force:
-            raise HTTPException(
-                status_code=409,
-                detail="这条还没拉走，删除要显式加 ?force=1")
-        fm = frontmatter.read_frontmatter(path)
-        store.log_gone(cfg.gone_dir, store.gone_record(id, fm, reason="manual"))
-        store.remove_item(cfg.done_dir, id, remove_pulled=True,
-                          done_dir=cfg.done_dir)
-    else:
-        # failed/ 条目：没有 .pulled → 天然判定为"未拉走" → 同样要 ?force=1
-        if not force:
-            raise HTTPException(
-                status_code=409,
-                detail="这条还没拉走，删除要显式加 ?force=1")
-        # NOTE: failed/ 的删除**不写 gone 日志**（§11.7）：
-        #   gone/ 记的是"扔掉了一条正文"，失败条目本来就没有正文，
-        #   记它没有信息量，还白占 gone 日志。
-        store.remove_item(cfg.failed_dir, id)
-
+    store.trash_item(cfg, id, where, path)
     return {"ok": True, "id": id}
+
+
+# ---------------------------------------------------------------- 7.6 回收站
+
+
+def _trash_json(cfg, id_):
+    """回收站列表项（sidecar 缺失时退回读 md 的 front-matter）。"""
+    meta = store.read_trash_meta(cfg.trash_dir, id_)
+    if not meta:
+        fm = frontmatter.read_frontmatter(store.md_path(cfg.trash_dir, id_))
+        meta = {
+            "title": fm.get("title") or "",
+            "source": fm.get("source") or "",
+            "domain": fm.get("domain") or "",
+            "created": fm.get("created") or "",
+            "words": fm.get("words") if isinstance(fm.get("words"), int) else 0,
+            "original_state": "done",
+            "pulled": False,
+            "trashed_at": "",
+        }
+    return {
+        "id": id_,
+        "title": meta.get("title") or "",
+        "source": meta.get("source") or "",
+        "domain": meta.get("domain") or "",
+        "created": meta.get("created") or "",
+        "words": meta.get("words") if isinstance(meta.get("words"), int) else 0,
+        "original_state": meta.get("original_state") or "done",
+        "pulled": bool(meta.get("pulled")),
+        "trashed_at": meta.get("trashed_at") or "",
+        "days_left": store.trash_days_left(cfg.trash_dir, id_, cfg.trash_keep_days),
+    }
+
+
+@router.get("/api/trash")
+def list_trash(limit: int = Query(default=0), offset: int = Query(default=0)):
+    """回收站列表（按 id 倒序，即最近删除的在前）。"""
+    cfg = _cfg()
+    if limit <= 0:
+        limit = cfg.page_size
+    limit = min(limit, max(cfg.page_size, cfg.ring_limit))
+    if offset < 0:
+        offset = 0
+
+    ids = sorted(store.list_trash_ids(cfg.trash_dir), reverse=True)
+    total = len(ids)
+    page = ids[offset:offset + limit]
+    return {
+        "items": [_trash_json(cfg, id_) for id_ in page],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/api/trash/{id}/restore")
+def restore_from_trash(id: str):
+    """从回收站恢复到原目录（done/ 或 failed/）。"""
+    _check_id(id)
+    cfg = _cfg()
+    where, meta = store.restore_trash(cfg, id)
+    if where is None:
+        raise HTTPException(status_code=404, detail="回收站里没有这一条")
+    if where == "failed":
+        state_ = "failed"
+    else:
+        state_ = "pulled" if meta.get("pulled") else "done"
+    return {"ok": True, "id": id, "state": state_}
+
+
+@router.delete("/api/trash/{id}")
+def purge_from_trash(id: str):
+    """彻底删除回收站里的一条——**真的删正文**，不可恢复。"""
+    _check_id(id)
+    cfg = _cfg()
+    meta = store.purge_trash(cfg, id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="回收站里没有这一条")
+    return {"ok": True, "id": id}
+
+
+@router.delete("/api/trash")
+def empty_trash():
+    """清空回收站（逐条彻底删除）。"""
+    cfg = _cfg()
+    ids = store.list_trash_ids(cfg.trash_dir)
+    for id_ in ids:
+        store.purge_trash(cfg, id_)
+    return {"ok": True, "removed": len(ids)}
 
 
 # ---------------------------------------------------------------- 7.7 运维
@@ -376,6 +448,7 @@ def health():
     done_ids, pulled = store.state_of_done(cfg.done_dir)
     failed_ids = store.list_ids(cfg.failed_dir, ".md")
     queue_ids = store.list_queue_ids(cfg.queue_dir)
+    trash_ids = store.list_trash_ids(cfg.trash_dir)
     disk = store.disk_usage_pct(cfg.data_dir)
     mem_mb = _mem_mb()
 
@@ -385,6 +458,7 @@ def health():
         "done": len(done_ids) - len(pulled),
         "pulled": len(pulled),
         "failed": len(failed_ids),
+        "trash": len(trash_ids),
         "disk_pct": disk,
         "mem_mb": mem_mb,
         "tls_days_left": None,
@@ -405,6 +479,7 @@ def stats():
     done_ids, pulled = store.state_of_done(cfg.done_dir)
     failed_ids = store.list_ids(cfg.failed_dir, ".md")
     queue_ids = store.list_queue_ids(cfg.queue_dir)
+    trash_ids = store.list_trash_ids(cfg.trash_dir)
 
     total_words = 0
     oldest = None
@@ -426,6 +501,7 @@ def stats():
         "done": len(done_ids),
         "pulled": len(pulled),
         "failed": len(failed_ids),
+        "trash": len(trash_ids),
         "gone_logs": len([n for n in _ls(cfg.gone_dir) if n.endswith(".log")]),
         "total_words": total_words,
         "oldest": oldest,

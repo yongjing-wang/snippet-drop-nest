@@ -276,6 +276,154 @@ def remove_item(directory, id_, remove_pulled=False, done_dir=None):
     return removed
 
 
+# ---------------------------------------------------------------- 回收站
+#
+# 删除不再是「直接删正文」，而是把 md 移进 data/trash/，旁边放一个
+# <id>.json 记原目录、是否已拉走、删除时间。30 天后由 maintain 彻底删。
+#
+# 为什么用 sidecar 而不是往 front-matter 里塞字段：
+#   恢复时要把文件原样搬回 done/ 或 failed/，front-matter 里多出来的
+#   trashed_at / original_state 会污染正文索引（sha256 不含 front-matter，
+#   但 _index.tsv / 拉取脚本读的是 front-matter）。sidecar 完全外部。
+
+
+def trash_meta_path(trash_dir, id_):
+    return os.path.join(trash_dir, "%s.json" % id_)
+
+
+def list_trash_ids(trash_dir):
+    """回收站里的 id（只认 .md，不打开文件）。"""
+    return list_ids(trash_dir, ".md")
+
+
+def read_trash_meta(trash_dir, id_):
+    """读回收站的 sidecar 元信息；坏文件/缺失返回空 dict。"""
+    path = trash_meta_path(trash_dir, id_)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def trash_days_left(trash_dir, id_, keep_days):
+    """距离自动清理还剩几天（向上取整，最少 0）。
+
+    sidecar 缺失时退回文件 mtime——保证老条目也会被清理，不会永久滞留。
+    """
+    meta = read_trash_meta(trash_dir, id_)
+    trashed_at = (meta or {}).get("trashed_at") or ""
+    dt = None
+    try:
+        dt = datetime.datetime.fromisoformat(trashed_at)
+    except (TypeError, ValueError):
+        dt = None
+    if dt is None:
+        try:
+            dt = datetime.datetime.fromtimestamp(
+                os.path.getmtime(md_path(trash_dir, id_))).astimezone()
+        except OSError:
+            return keep_days
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    now = datetime.datetime.now().astimezone()
+    left = keep_days - (now - dt).total_seconds() / 86400.0
+    # 向上取整：只剩 0.2 天也算「1 天」
+    return max(0, int(-(-left // 1)))
+
+
+def trash_item(cfg, id_, where, path):
+    """把 done/ 或 failed/ 的条目移进回收站（保留正文 + sidecar 元信息）。
+
+    `where` 是原目录（"done" / "failed"），恢复时按它搬回去。
+    返回写进 sidecar 的元信息字典。
+    """
+    os.makedirs(cfg.trash_dir, exist_ok=True)
+    fm = frontmatter.read_frontmatter(path)
+    meta = {
+        "id": id_,
+        "title": fm.get("title") or "",
+        "source": fm.get("source") or "",
+        "domain": fm.get("domain") or "",
+        "created": fm.get("created") or "",
+        "words": fm.get("words") if isinstance(fm.get("words"), int) else 0,
+        "original_state": where,
+        "pulled": bool(where == "done" and is_pulled(cfg.done_dir, id_)),
+        "trashed_at": now_iso(),
+    }
+    safe_move(path, md_path(cfg.trash_dir, id_))
+    # .pulled 标记不跟着搬：是否已拉走记在 sidecar 里，恢复时再补回。
+    # 留在 done/ 会变成孤儿标记（maintain 也会清，但这里顺手清干净）。
+    if where == "done":
+        p = os.path.join(cfg.done_dir, "%s.pulled" % id_)
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    write_atomic(trash_meta_path(cfg.trash_dir, id_),
+                 json.dumps(meta, ensure_ascii=False, indent=2))
+    return meta
+
+
+def restore_trash(cfg, id_):
+    """从回收站恢复：搬回原目录（done/ 或 failed/）。
+
+    返回 (where, meta)；回收站里没有这条时返回 (None, {})。
+    """
+    src = md_path(cfg.trash_dir, id_)
+    if not os.path.exists(src):
+        return None, {}
+    meta = read_trash_meta(cfg.trash_dir, id_)
+    where = meta.get("original_state") or "done"
+    dst_dir = cfg.failed_dir if where == "failed" else cfg.done_dir
+    os.makedirs(dst_dir, exist_ok=True)
+    safe_move(src, md_path(dst_dir, id_))
+    if where != "failed" and meta.get("pulled"):
+        touch_pulled(cfg.done_dir, id_)
+    _remove_file(trash_meta_path(cfg.trash_dir, id_))
+    return where, meta
+
+
+def purge_trash(cfg, id_):
+    """彻底删除回收站里的一条——**这是真的删正文**。
+
+    done/ 来源的条目先写 gone 日志再删（§11.5）；failed/ 来源的不写
+    （§11.7，失败条目本来就没有正文可记）。
+    返回 sidecar 元信息；回收站里没有这条时返回 {}。
+    """
+    src = md_path(cfg.trash_dir, id_)
+    if not os.path.exists(src):
+        return {}
+    meta = read_trash_meta(cfg.trash_dir, id_)
+    if (meta.get("original_state") or "done") != "failed":
+        fm = frontmatter.read_frontmatter(src)
+        log_gone(cfg.gone_dir, gone_record(id_, fm, reason="manual"))
+    _remove_file(src)
+    _remove_file(trash_meta_path(cfg.trash_dir, id_))
+    return meta
+
+
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def cleanup_trash(cfg, dry_run=False):
+    """回收站中超过 trash_keep_days 天的条目彻底删除（每日维护调用）。"""
+    removed = []
+    for id_ in sorted(list_trash_ids(cfg.trash_dir)):
+        if trash_days_left(cfg.trash_dir, id_, cfg.trash_keep_days) > 0:
+            continue
+        if not dry_run:
+            purge_trash(cfg, id_)
+        removed.append(id_)
+    return removed
+
+
 def cleanup_tmp(directory, older_than_seconds=86400):
     """清理残留的 .tmp 文件（超过 1 天的才删，避免删掉正在写的，§4.3）。"""
     now = time.time()
