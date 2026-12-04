@@ -376,13 +376,33 @@ fi
 # 8. 定时任务：maintain.py（§14.6）
 # ---------------------------------------------------------------------------
 say "[8/10] 装 cron（maintain.py，每天 04:00）"
-CRON_LINE="0 4 * * * $APP/venv/bin/python $APP/maintain.py"
-# 上面 tar 已经把 maintain.py 放进 app/ 了，这里只登记 cron（幂等：已有就跳过）
-if crontab -u idea -l 2>/dev/null | grep -qF 'maintain.py'; then
-    note "idea 用户的 crontab 里已有 maintain.py，跳过"
+# ⚠️ 路径必须是 app/maintain.py（tar 把 app/ 拷到 $APP/app）。
+# 幂等检查必须与期望行**完全一致**；旧版本只 grep 'maintain.py'，会把
+# $APP/maintain.py 这种错误路径也当成已存在而永远跳过。
+CRON_LINE="0 4 * * * $APP/venv/bin/python $APP/app/maintain.py"
+CURRENT_CRON="$(crontab -u idea -l 2>/dev/null || true)"
+HAS_EXACT=0
+printf '%s\n' "$CURRENT_CRON" | grep -qxF "$CRON_LINE" && HAS_EXACT=1 || true
+BAD_MAINTAIN="$(printf '%s\n' "$CURRENT_CRON" | grep 'maintain\.py' | grep -vxF "$CRON_LINE" || true)"
+if [ "$HAS_EXACT" -eq 1 ] && [ -z "$BAD_MAINTAIN" ]; then
+    note "idea 用户的 crontab 已有正确行，跳过"
 else
-    { crontab -u idea -l 2>/dev/null || true; echo "$CRON_LINE"; } | crontab -u idea -
-    note "已加入：$CRON_LINE"
+    mkdir -p "$OFFLINE"
+    if [ -n "$CURRENT_CRON" ]; then
+        CRON_BAK="$OFFLINE/crontab-idea.bak-$(date +%Y%m%d-%H%M%S)"
+        printf '%s\n' "$CURRENT_CRON" > "$CRON_BAK"
+        chmod 600 "$CRON_BAK"
+        note "旧 idea crontab 已备份：$CRON_BAK"
+    fi
+    # 删除所有旧的 maintain.py 行（包括错误路径），再写入唯一正确行。
+    CRON_KEEP="$(printf '%s\n' "$CURRENT_CRON" | grep -v 'maintain\.py' || true)"
+    {
+        if [ -n "$CRON_KEEP" ]; then
+            printf '%s\n' "$CRON_KEEP"
+        fi
+        printf '%s\n' "$CRON_LINE"
+    } | crontab -u idea -
+    note "已修正 crontab：$CRON_LINE"
 fi
 note "maintain.py 做五件事：环形上限 200 / failed 上限 50 / 磁盘水位 / gone 轮转 / 证书剩余天数告警"
 note "删除只由**数量**触发，不看文件年龄（决策 12）"

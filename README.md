@@ -74,6 +74,7 @@ python test/qa_hidden_audit.py  # 静态审计：CSS display 有没有盖掉 [hi
 
 # 部署脚本自测（是 bash 脚本，不是 python）
 bash test/qa_deploy.py           # 45 条
+bash test/qa_set_auth.sh         # set-auth.sh 临时目录测试
 
 # 需要起服务（脚本自己会用独立临时目录拉一个，不用手动起）
 python test/qa_live.py          # 真实 HTTP，45 条

@@ -11,6 +11,7 @@
 | 文件 | 干什么 | 装到哪 |
 |---|---|---|
 | `deploy.sh` | 一键部署（10 步） | bundle 根目录，跑 `sudo ./deploy.sh` |
+| `set-auth.sh` | 查看/修改 Basic Auth 账号（同步 config.ini + .htpasswd） | `/srv/idea/set-auth.sh`（`root:idea`，750） |
 | `idea.service` | systemd unit | `/etc/systemd/system/idea.service` |
 | `idea.conf` | nginx 配置 | `/etc/nginx/conf.d/idea.conf` |
 | `package-wheels.ps1` | 在**你的电脑**上打包 Linux wheel | 产出 `wheels/` |
@@ -109,11 +110,22 @@ sudo ./deploy.sh --harden
 | 5 | 装 nginx 配置 + `nginx -t` + reload | ✅ |
 | 6 | certbot 签发 + 自动续期 | ⚠️ 已有证书就跳过 |
 | 7 | 从 `config.ini` 生成 `.htpasswd` | ⚠️ 已有就跳过（`--reset-auth` 强制重生成） |
-| 8 | 装 cron（`maintain.py`，每天 04:00） | ✅ |
+| 8 | 装 cron（`app/maintain.py`，每天 04:00） | ✅（必须与期望行完全一致） |
 | 9 | **系统加固**：ufw / swap / 时区 | 🔒 **要 `--harden` 才跑** |
 | 10 | `systemctl restart idea` + `curl /api/health` 自检 | ✅ |
 
 **"幂等"的意思是：重复跑安全。** 整套脚本只做加法，不删任何东西（除了 §11 描述的正常维护）。
+
+第 8 步的 cron 行必须与部署脚本里的 `CRON_LINE` **完全一致**：
+
+```cron
+0 4 * * * /srv/idea/venv/bin/python /srv/idea/app/maintain.py
+```
+
+注意是 `app/maintain.py`。`maintain.py` 用 `__file__` 定位 `config.ini`，不依赖当前目录，所以不需要 `cd`。
+旧版部署脚本只 `grep maintain.py`，会把 `/srv/idea/maintain.py` 这种错误路径当成已存在而永远跳过；
+现在会备份旧 crontab、删除所有 `maintain.py` 行，再写入唯一正确行。历史错误路径会在下次
+`sudo ./deploy.sh` 时被自动修正。
 
 ## 三个必须知道的顺序
 
@@ -155,14 +167,32 @@ cp -r "$SRC/wheels/." "$OFFLINE/wheels/"   # ✅ 带 /.
 
 ## 改了密码怎么办
 
+用 `set-auth.sh`，它会同时改 `config.ini` 的 `[auth]` 和 `/etc/nginx/.htpasswd`，不会出现两处不一致：
+
 ```bash
-sudo ./deploy.sh --reset-auth
+sudo /srv/idea/set-auth.sh            # 交互菜单：1 查看 2 修改 3 退出
+sudo /srv/idea/set-auth.sh show       # 打印当前 username / password（终端可能被记录）
+sudo /srv/idea/set-auth.sh set        # 直接修改
+sudo /srv/idea/set-auth.sh --help
 ```
 
-或者手工：
+修改流程：
+
+1. 备份 `config.ini` 和 `.htpasswd`（`*.bak-<时间戳>`，600）。
+2. 只替换 `[auth]` 的 `username` / `password` 两行，保留注释和其它段。
+3. 重建单用户 `.htpasswd`（密码从 stdin 进入，不出现在 `ps`）。
+4. `nginx -t` → `reload nginx` → `restart idea`。
+5. 本机健康检查**带重试**（默认 40 次 × 0.5 秒，约 20 秒），等 uvicorn 真正监听。
+6. 用新凭据访问 `https://idea.flexpal.com.cn/api/health` 复验。
+
+任一步失败都会回滚两个文件，并在生产环境重新 reload/restart、再次确认健康。
+本地测试可设 `AUTH_CONFIG_FILE` / `AUTH_HTPASSWD_FILE` / `AUTH_SKIP_SERVICES=1`；
+要单独测健康检查重试，用 `AUTH_TEST_HEALTH=1` + `AUTH_HEALTH_URL=...`。
+
+手工兜底（不推荐，容易只改一边）：
 
 ```bash
-htpasswd -b /etc/nginx/.htpasswd yourname 新密码
+sudo htpasswd /etc/nginx/.htpasswd yourname
 sudo systemctl reload nginx
 ```
 
