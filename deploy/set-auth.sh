@@ -16,12 +16,20 @@ CONFIG_FILE="${AUTH_CONFIG_FILE:-/srv/idea/app/config.ini}"
 HTPASSWD_FILE="${AUTH_HTPASSWD_FILE:-/etc/nginx/.htpasswd}"
 SKIP_SERVICES="${AUTH_SKIP_SERVICES:-0}"
 TEST_HEALTH="${AUTH_TEST_HEALTH:-0}"
+TEST_PERMS="${AUTH_TEST_PERMS:-0}"
+TEST_HTTPS="${AUTH_TEST_HTTPS:-0}"
 SITE_URL="${AUTH_SITE_URL:-https://idea.flexpal.com.cn}"
 HEALTH_URL="${AUTH_HEALTH_URL:-http://127.0.0.1:8000/api/health}"
 HEALTH_ATTEMPTS="${AUTH_HEALTH_ATTEMPTS:-40}"
 HEALTH_INTERVAL="${AUTH_HEALTH_INTERVAL:-0.5}"
+HTTPS_ATTEMPTS="${AUTH_HTTPS_ATTEMPTS:-20}"
+HTTPS_INTERVAL="${AUTH_HTTPS_INTERVAL:-0.5}"
 
 TMP_FILES=()
+# 修改前记录 .htpasswd 的原始权限/属主，回滚时原样恢复（不要硬编码 600）。
+HTPASSWD_MODE=""
+HTPASSWD_UID=""
+HTPASSWD_GID=""
 cleanup() {
     if [ "${#TMP_FILES[@]}" -gt 0 ]; then
         rm -f -- "${TMP_FILES[@]}" 2>/dev/null || true
@@ -44,15 +52,22 @@ usage() {
 
 说明：
   * 修改会同步 config.ini [auth]、重建 .htpasswd、nginx -t/reload、重启 idea。
+  * .htpasswd 统一为 640 root:www-data，并用 www-data 身份预检可读性。
   * 测试时可设置：
       AUTH_CONFIG_FILE=/tmp/config.ini
       AUTH_HTPASSWD_FILE=/tmp/.htpasswd
       AUTH_SKIP_SERVICES=1
       AUTH_TEST_HEALTH=1        # 跳过服务命令，但仍做健康检查重试
+      AUTH_TEST_PERMS=1         # 跳过服务命令，但仍做 www-data 可读性预检
+      AUTH_TEST_HTTPS=1         # 跳过服务命令，但仍做 HTTPS 健康检查重试
+      AUTH_SITE_URL=http://127.0.0.1:PORT
       AUTH_HEALTH_URL=http://127.0.0.1:PORT/api/health
       AUTH_HEALTH_ATTEMPTS=40   # 默认 40 次
       AUTH_HEALTH_INTERVAL=0.5  # 默认 0.5 秒
-    跳过 nginx/systemctl/curl（仍会备份和写文件）。
+      AUTH_HTTPS_ATTEMPTS=20    # 默认 20 次
+      AUTH_HTTPS_INTERVAL=0.5   # 默认 0.5 秒
+    AUTH_SKIP_SERVICES=1 默认跳过 nginx/systemctl；本地健康检查也会跳过，
+    除非同时设置 AUTH_TEST_HEALTH=1 或 AUTH_TEST_HTTPS=1。
 EOF
 }
 
@@ -108,6 +123,48 @@ wait_health() {
         fi
     done
     echo "等待服务启动超时。" >&2
+    return 1
+}
+
+# nginx worker 以 www-data 运行；.htpasswd 必须是 640 root:www-data。
+# 这里用 runuser/sudo 真正以 www-data 身份 test -r，避免 root 视角误判。
+require_www_data_readable() {
+    local f="$1" rc=0
+    if [ "$SKIP_SERVICES" = "1" ] && [ "$TEST_PERMS" != "1" ]; then
+        return 0
+    fi
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u www-data -- test -r "$f" || rc=$?
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo -u www-data -- test -r "$f" || rc=$?
+    elif command -v su >/dev/null 2>&1; then
+        su -s /bin/sh www-data -c "test -r '$f'" || rc=$?
+    else
+        echo "警告：找不到 runuser/sudo/su，跳过 www-data 可读性预检。" >&2
+        return 0
+    fi
+    return "$rc"
+}
+
+# 外网 HTTPS 检查也要重试：reload/restart 后证书、nginx、凭据都可能有一小段窗口。
+# 凭据通过 stdin 的 curl --config 传入，不出现在 argv/ps。
+wait_https_health() {
+    local url="$1" user="$2" pass="$3"
+    local attempts="$HTTPS_ATTEMPTS" interval="$HTTPS_INTERVAL" i
+    local esc_user esc_pass
+    esc_user="$(printf '%s' "$user" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    esc_pass="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    for ((i = 1; i <= attempts; i++)); do
+        if printf 'user = "%s:%s"\n' "$esc_user" "$esc_pass" \
+            | curl --config - -fsS --max-time 10 "$url" >/dev/null 2>&1; then
+            echo "HTTPS 健康检查通过（第 ${i} 次）。" >&2
+            return 0
+        fi
+        echo "等待 HTTPS 就绪…（${i}/${attempts}）" >&2
+        if [ "$i" -lt "$attempts" ]; then
+            sleep "$interval"
+        fi
+    done
     return 1
 }
 
@@ -218,13 +275,18 @@ rollback() {
         cp -p -- "$config_bak" "$CONFIG_FILE" 2>/dev/null || true
     fi
     if [ -f "$htpasswd_bak" ]; then
-        if [ "$SKIP_SERVICES" = "1" ] || [ "$(id -u)" -ne 0 ]; then
-            install -m 600 -- "$htpasswd_bak" "$HTPASSWD_FILE" \
-                || echo "警告：恢复 .htpasswd 失败，请人工处理。" >&2
+        if ! install -m 600 -- "$htpasswd_bak" "$HTPASSWD_FILE"; then
+            echo "警告：恢复 .htpasswd 内容失败，请人工处理。" >&2
         else
-            # 生产 .htpasswd 保持 root:www-data 600（现网实测 nginx 可读）。
-            install -m 600 -o root -g www-data -- "$htpasswd_bak" "$HTPASSWD_FILE" \
-                || echo "警告：恢复 .htpasswd 失败，请人工处理。" >&2
+            # 先恢复属主，再恢复原始 mode（生产原文件是 640 root:www-data）。
+            if [ "$(id -u)" -eq 0 ] && [ -n "$HTPASSWD_UID" ]; then
+                chown "$HTPASSWD_UID:$HTPASSWD_GID" "$HTPASSWD_FILE" \
+                    || echo "警告：恢复 .htpasswd 属主失败，请人工处理。" >&2
+            fi
+            if [ -n "$HTPASSWD_MODE" ]; then
+                chmod "$HTPASSWD_MODE" "$HTPASSWD_FILE" \
+                    || echo "警告：恢复 .htpasswd 权限失败，请人工处理。" >&2
+            fi
         fi
     elif [ "$had_htpasswd" = "0" ]; then
         rm -f -- "$HTPASSWD_FILE" 2>/dev/null || true
@@ -311,6 +373,10 @@ do_set() {
     chmod 600 "$config_bak"
     if [ -f "$HTPASSWD_FILE" ]; then
         had_htpasswd=1
+        if ! read -r HTPASSWD_MODE HTPASSWD_UID HTPASSWD_GID \
+            <<< "$(stat -c '%a %u %g' "$HTPASSWD_FILE")"; then
+            die "无法读取 .htpasswd 原始权限：$HTPASSWD_FILE"
+        fi
         htpasswd_bak="$(backup_path "$HTPASSWD_FILE" "$ts")"
         cp -p -- "$HTPASSWD_FILE" "$htpasswd_bak"
         chmod 600 "$htpasswd_bak"
@@ -338,17 +404,25 @@ do_set() {
         die "重建 .htpasswd 失败"
     fi
 
-    if [ "$SKIP_SERVICES" = "1" ] && [ "$TEST_HEALTH" != "1" ]; then
-        chmod 600 "$HTPASSWD_FILE" 2>/dev/null || true
+    # 统一 640 root:www-data：nginx worker（www-data）需要读权限，600 会导致 500。
+    if [ "$SKIP_SERVICES" != "1" ]; then
+        chown root:www-data "$HTPASSWD_FILE" \
+            || rollback_and_die "设置 .htpasswd 属主 root:www-data 失败，已回滚账号文件。"
+    fi
+    chmod 640 "$HTPASSWD_FILE" \
+        || rollback_and_die "设置 .htpasswd 权限 640 失败，已回滚账号文件。"
+
+    # 关键预检：以 www-data 身份 test -r，避免 root 能读就误判成功。
+    if ! require_www_data_readable "$HTPASSWD_FILE"; then
+        rollback_and_die "nginx worker（www-data）无法读取 .htpasswd（需要 640 root:www-data），已回滚账号文件。"
+    fi
+
+    if [ "$SKIP_SERVICES" = "1" ] && [ "$TEST_HEALTH" != "1" ] && [ "$TEST_HTTPS" != "1" ]; then
         echo "已更新 config.ini 和 .htpasswd（AUTH_SKIP_SERVICES=1，跳过服务检查）。"
         return 0
     fi
 
     if [ "$SKIP_SERVICES" != "1" ]; then
-        # 生产权限：沿用现网 root:www-data 600（当前 nginx 可读）。
-        chown root:www-data "$HTPASSWD_FILE" 2>/dev/null || true
-        chmod 600 "$HTPASSWD_FILE" 2>/dev/null || true
-
         if ! nginx -t; then
             rollback_and_die "nginx 配置测试失败，已回滚账号文件。"
         fi
@@ -365,14 +439,9 @@ do_set() {
         rollback_and_die "idea 健康检查超时（服务未就绪），已回滚账号文件。"
     fi
 
-    if [ "$SKIP_SERVICES" != "1" ]; then
-        # 外网健康检查：用 --config - 从 stdin 传凭据，避免 -u 出现在 ps。
-        local esc_user esc_pass
-        esc_user="$(printf '%s' "$user" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-        esc_pass="$(printf '%s' "$pass" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-        if ! printf 'user = "%s:%s"\n' "$esc_user" "$esc_pass" \
-            | curl --config - -fsS --max-time 15 "$SITE_URL/api/health" >/dev/null; then
-            rollback_and_die "HTTPS 健康检查失败（新凭据可能不正确），已回滚账号文件。"
+    if [ "$SKIP_SERVICES" != "1" ] || [ "$TEST_HTTPS" = "1" ]; then
+        if ! wait_https_health "$SITE_URL/api/health" "$user" "$pass"; then
+            rollback_and_die "HTTPS 健康检查失败（新凭据或 nginx 权限可能不正确），已回滚账号文件。"
         fi
     fi
 

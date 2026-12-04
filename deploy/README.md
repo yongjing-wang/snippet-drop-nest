@@ -178,16 +178,19 @@ sudo /srv/idea/set-auth.sh --help
 
 修改流程：
 
-1. 备份 `config.ini` 和 `.htpasswd`（`*.bak-<时间戳>`，600）。
+1. 备份 `config.ini` 和 `.htpasswd`（`*.bak-<时间戳>`，600），并记录 `.htpasswd` 原始 mode/uid/gid。
 2. 只替换 `[auth]` 的 `username` / `password` 两行，保留注释和其它段。
-3. 重建单用户 `.htpasswd`（密码从 stdin 进入，不出现在 `ps`）。
-4. `nginx -t` → `reload nginx` → `restart idea`。
-5. 本机健康检查**带重试**（默认 40 次 × 0.5 秒，约 20 秒），等 uvicorn 真正监听。
-6. 用新凭据访问 `https://idea.flexpal.com.cn/api/health` 复验。
+3. 重建单用户 `.htpasswd`（密码从 stdin 进入，不出现在 `ps`），统一设为 `640 root:www-data`。
+4. 用 `runuser -u www-data -- test -r /etc/nginx/.htpasswd` 预检 worker 可读性；失败立即回滚。
+5. `nginx -t` → `reload nginx` → `restart idea`。
+6. 本机健康检查**带重试**（默认 40 次 × 0.5 秒，约 20 秒），等 uvicorn 真正监听。
+7. 用新凭据访问 `https://idea.flexpal.com.cn/api/health`，同样**带重试**；只有本机 200、worker 可读、HTTPS 200 三者都通过才算成功。
 
-任一步失败都会回滚两个文件，并在生产环境重新 reload/restart、再次确认健康。
+任一步失败都会回滚两个文件，`.htpasswd` 恢复为**修改前的原始权限和属主**（不再硬编码 600），并在生产环境重新 reload/restart、再次确认健康。
 本地测试可设 `AUTH_CONFIG_FILE` / `AUTH_HTPASSWD_FILE` / `AUTH_SKIP_SERVICES=1`；
-要单独测健康检查重试，用 `AUTH_TEST_HEALTH=1` + `AUTH_HEALTH_URL=...`。
+要单独测健康检查重试，用 `AUTH_TEST_HEALTH=1` + `AUTH_HEALTH_URL=...`；
+测 www-data 可读性预检用 `AUTH_TEST_PERMS=1`（可 mock `runuser`）；
+测 HTTPS 重试用 `AUTH_TEST_HTTPS=1` + `AUTH_SITE_URL=...`。
 
 手工兜底（不推荐，容易只改一边）：
 
