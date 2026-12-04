@@ -180,9 +180,10 @@ check("queue 文件只有裸 URL", qraw == b"https://example.com/z\n", qraw)
 
 # ---------- 8) 状态转移：.pulled 标记 ----------
 store.touch_pulled(cfg.done_dir, "20261201-143022-a3f9")
-ids, pulled = store.state_of_done(cfg.done_dir)
-check("state_of_done 分出 pulled", ids == ["20261201-143022-a3f9"]
-      and pulled == {"20261201-143022-a3f9"}, "%s %s" % (ids, pulled))
+ids, pulled, uploaded = store.state_of_done(cfg.done_dir)
+check("state_of_done 分出 pulled/uploaded", ids == ["20261201-143022-a3f9"]
+      and pulled == {"20261201-143022-a3f9"} and uploaded == set(),
+      "%s %s %s" % (ids, pulled, uploaded))
 
 passed = len([1 for _, ok, _ in R if ok])
 failed = [(n, d) for n, ok, d in R if not ok]

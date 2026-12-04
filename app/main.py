@@ -29,6 +29,7 @@ if not __package__:
 
 import errno
 import os
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -61,6 +62,48 @@ async def _no_cache_html(request: Request, call_next):
         resp.headers["Cache-Control"] = "no-store, must-revalidate"
     return resp
 
+
+@app.middleware("http")
+async def _csrf_guard(request: Request, call_next):
+    """拒绝跨站写请求（CSRF）。
+
+    - 有 Sec-Fetch-Site 时只允许 same-origin / none；
+    - 有 Origin 时要求 netloc 与 Host 完全一致；
+    - 两者都没有（curl/TestClient/旧客户端）放行——应用层仍然零鉴权，
+      鉴权由 nginx 负责；这里只堵浏览器跨站写。
+    """
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        site = request.headers.get("sec-fetch-site")
+        if site is not None and site not in ("same-origin", "none"):
+            return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+        origin = request.headers.get("origin")
+        if origin is not None:
+            host = request.headers.get("host", "")
+            if urlsplit(origin).netloc != host:
+                return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _reject_oversized_upload(request: Request, call_next):
+    """上传请求体早拒：别等 Starlette 把 multipart spool 完。
+
+    只看 Content-Length，超过 upload_max_total_bytes + 1 MiB 容差直接 413。
+    没有 Content-Length（chunked/TestClient）时交给路由层逐文件校验。
+    """
+    if request.method == "POST" and request.url.path == "/api/uploads":
+        raw = request.headers.get("content-length")
+        if raw:
+            try:
+                length = int(raw)
+            except ValueError:
+                length = 0
+            if length > cfg.upload_max_total_bytes + 1024 * 1024:
+                return JSONResponse({"detail": "上传请求体超过上限"},
+                                    status_code=413)
+    return await call_next(request)
+
+
 app.include_router(router)
 
 
@@ -80,22 +123,29 @@ def _mount_static():
 
 @app.get("/api/")
 def api_root():
-    """API 索引（顺便确认服务活着）。"""
-    return JSONResponse({
-        "name": "idea 采集站",
-        "api": [
-            "POST /api/links",
-            "GET /api/items",
-            "GET /api/items/<id>",
-            "PATCH /api/items/<id>/tags",
-            "PATCH /api/items/<id>/title",
-            "POST /api/items/<id>/pulled",
-            "POST /api/items/<id>/retry",
-            "DELETE /api/items/<id>",
-            "GET /api/health",
-            "GET /api/stats",
-        ],
-    })
+    """API 索引（从 app.routes 反射，新增端点不用再手工维护这份清单）。"""
+    api = []
+
+    def walk(routes):
+        # FastAPI 新版 include_router 是懒挂载（_IncludedRouter.original_router）；
+        # 老版会把子路由直接摊平进 app.routes。两种都要能反射。
+        for route in routes:
+            sub = getattr(route, "original_router", None)
+            if sub is not None:
+                yield from walk(sub.routes)
+                continue
+            yield route
+
+    for route in walk(app.routes):
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/") or path == "/api/":
+            continue
+        methods = getattr(route, "methods", None) or set()
+        for method in sorted(methods):
+            if method in ("HEAD", "OPTIONS"):
+                continue
+            api.append("%s %s" % (method, path.replace("{id}", "<id>")))
+    return JSONResponse({"name": "idea 采集站", "api": api})
 
 
 # ⚠️ 静态挂载**必须放在所有路由之后**（§13/§14.3）：

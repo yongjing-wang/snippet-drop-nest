@@ -151,7 +151,7 @@ sha256: "9f2c1e..."            # 正文（front-matter 之后）的哈希
 - 不做长期归档（GitHub 才是真源）
 - 不做在线编辑器（只改标题和标签，不改正文）
 - **不做书签回传 / HTML 回传**——4 个 AI 站的正文服务端都能直取，不需要浏览器配合（实测见 §6.5）
-- **不做 md 上传接口**——本方案只在 §5.2/§7.1 预留字段与规则，实现见 §17
+- **不做 PDF/图片等非 md 上传**——当前只接受 `.md` / `.markdown`，其余格式预留前端 iframe 分支与 `/api/items/<id>/file` 端点，见 §7.6
 
 ---
 
@@ -403,6 +403,7 @@ sha256: "9f2c1e8a4b7d3f60..."
 | `engine` | 见下方值域 | — |
 | `words` | 正文词数（**自己算**） | — |
 | `sha256` | 正文（front-matter 之后**全部内容**）的 sha256 | — |
+| `format` / `origin` / `filename` / `size` | 仅上传 md 写入：`md` / `upload` / 原文件名 / 原始字节数 | URL 条目不写；列表接口补默认 `md` / `url` / `""` / `0` |
 
 > **`sha256` 覆盖哪一段？** front-matter 之后的**所有内容**——包括正文标题行、正文、以及末尾自动追加的「## 相关链接」小节。**不含 front-matter 本身**。
 >
@@ -421,9 +422,9 @@ sha256: "9f2c1e8a4b7d3f60..."
 | `fetch:deepseek` | DeepSeek 适配器 | ✅ |
 | `fetch:yuanbao` | 元宝适配器 | ✅ |
 | `fetch:workbuddy` | WorkBuddy 适配器 | ✅ |
-| `upload` | **未来**：直接上传的 md | ❌ 暂不实现，见 §17 |
+| `upload:md` | 直接上传的 md（当前只有 md） | ✅ 已实现，见 §7.6 / §17.1 |
 
-**为什么这样设计**：加上传功能时，**front-matter 结构零变更**，同步脚本一行都不用改——它只认 `id` / `sha256` / `title`，不认 `engine` 的具体值。`engine` 只在两个地方被读到：去重分流（§7.1）和排错（列表页显示来源方式）。
+**为什么这样设计**：上传功能仍复用 front-matter 主结构，只追加 `format/origin/filename/size`；同步脚本只认 `id` / `sha256` / `title`，不认 `engine` 的具体值。`engine` 现在用于排错和列表页展示来源方式；**去重不再按 engine 分流**（§7.1）。
 
 #### 5.2.2 `words` 必须自己算
 
@@ -490,7 +491,7 @@ def count_words(text: str) -> int:
 #### 5.3.1 空内容检查的例外（为上传预留）
 
 `engine` 以 `fetch:` 开头时，< 100 字符判失败。
-`engine == "upload"` 时**跳过空内容检查**——你手写的一条想法可能就 50 字，是有效的。
+`engine` 以 `upload:` 开头时**跳过 100 字符检查**——你手写的一条想法可能就 50 字，是有效的；只拒绝 0 字节或纯空白文件。
 
 #### 5.3.2 front-matter 手拼的三个坑
 
@@ -996,15 +997,19 @@ Authorization: Basic <base64(user:pass)>     ← nginx 校验，应用层不参�
 >
 > **代价**：一个失败的链接被重新提交后，服务器上会有**两条记录**——旧的在 `failed/`，新的在 `queue/`。旧的由 `failed/` 的数量上限清掉（§11.7），新的成功后正常走生命周期。**不会出现同 id 重复**，因为每次提交都生成新 id。
 
-**按 `engine` 分流去重（为上传预留）**：
+**去重口径（URL / 上传分开，但正文哈希跨来源）**：
 
 ```python
-def is_duplicate(url, sha=None):
-    if engine.startswith("fetch:"):
-        return url in seen_source_urls          # 按规范化 URL 去重
-    else:  # engine == "upload"
-        return sha in seen_sha256               # 按正文哈希去重（无 URL 可比）
+# 提交 URL：按规范化 source 去重（done/ + queue/；failed/ 不参与）
+url in seen_source_urls
+
+# 上传 md：对 body（front-matter 之后）算 sha256，比对 done/ 所有条目的 sha256
+body_sha256 in seen_sha256
 ```
+
+- 上传去重是**跨来源**的：URL 抓取过的正文再上传 md，也返回 `duplicated`；**不是**按 `engine` 分流。
+- 同批多文件也去重：第二个同正文返回 `duplicated`。
+- 查重 + 分配 id + 两次写入由进程内 `threading.Lock` 保护；单进程 uvicorn 是支持范围，多 worker 不支持。
 
 单次最多 20 条。超出直接拒绝，防止误粘贴整页正文。
 
@@ -1275,21 +1280,35 @@ DELETE /api/trash                ← 清空回收站
 >
 > **顺带解决了一个坑**：id 不变 ⇒ `done/_index.tsv` 里的记录、`.pulled` 标记的语义都不用变；本地脚本那边也**不会看到重复 id**。
 
-### 7.6 兜底入口（预留 md 上传）
-
-端点位置**预留给 md 上传**：
+### 7.6 md 上传（已实现）
 
 ```
-POST /api/ingest-md          ← 预留，暂不实现（见 §17）
-Content-Type: text/markdown
+POST /api/uploads
+Content-Type: multipart/form-data
+字段: files（可重复，多文件）
 
-<裸 md 正文，无 front-matter>
-→ {"id": "20261201-143022-a3f9"}
+→ {
+    accepted:   [{index, id, title, filename, format, size}],
+    duplicated: [{index, id, filename}],
+    rejected:   [{index, filename, reason}]
+  }
 ```
 
-服务端行为（未来实现时照此写）：补齐 `id` / `created` / `engine: "upload"` / `sha256`，保留用户自己的 front-matter 字段（同名字段以用户为准，`id` 除外——服务器强制生成），然后落进 `done/`。
-
-**为什么值得预留这个位置**：它比"抓 HTML 再转"简单得多——不用装 trafilatura 依赖、不用管编码、不用防 SSRF（没有外部 URL 要抓）。净增代码约 40 行。
+- 当前接受 `.md` / `.markdown` / `.zip`；rar/7z/tar 留扩展位但未开放。md 按扩展名 + 全文 UTF-8 解码 + NUL/控制字符嗅探判断，拒绝二进制。
+- `reason` 稳定枚举：`unsupported_type`（扩展名）/ `too_large` / `empty` / `invalid_encoding` / `not_text` / `io_error`；zip 另有 `archive_invalid` / `archive_encrypted` / `archive_too_many_files` / `archive_too_large` / `archive_empty` / `archive_unsafe_path`。
+- 请求级限制：`upload_max_bytes=10MiB`（单文件）、`upload_max_files=20`、`upload_max_total_bytes=40MiB`；`upload_max_items=500` 是保留上限（§11）。
+- 原始文件：`data/uploads/<id>.<ext>`；处理稿：`done/<id>.md`；零字节状态标记：`done/<id>.upload`。
+- ZIP 额外存 `data/archives/<id>/manifest.json` + `data/archives/<id>/files/<index>`；磁盘路径只用索引，展示名只进 manifest，物理上消除 zip-slip。`done/<id>.md` 记 `format=zip`、`entries`、`engine=upload:zip`，`sha256` 是整包原始字节哈希（整包去重）。
+- ZIP 安全边界：加密拒绝；绝对路径/盘符/`..`/NUL/深度超限拒绝；目录、`__MACOSX`、`.DS_Store` 跳过；先看 `ZipInfo.file_size` 再流式解压二次计数；超限回滚。配置项 `archive_max_files=200`、`archive_max_uncompressed_bytes=100MiB`、`archive_max_entry_bytes=20MiB`、`archive_max_path_depth=20`。
+- `done/<id>.upload` 只是内部识别标记（保留上限/回收站/清理用）；**对外状态与链接完全一致**：未拉走 `done`（待拉取），有 `.pulled` 则 `pulled`（已拉取）。上传 md/zip 正常参与 sync 拉取。
+- 标题优先级：自带 front-matter `title` > 正文第一个 H1（ATX 或 Setext）> 文件名；标题截断 300 字符。自带 front-matter 只采纳 `title` / `tags`，`created` 用上传时间，其它自定义字段不保留；`engine="upload:md"`。
+- 正文取自带 front-matter 之后的内容；但只有闭合块里至少出现一个已知字段才认作 front-matter，正文水平线块不会被吞掉。
+- 去重：`body` 的 sha256 比对 `done/` 全部条目（跨 URL/上传），同批内也去重。
+- 删除/恢复/彻底删除/清空回收站同步移动 md、raw、`.upload` 标记；不留孤儿。
+- `GET /api/items/<id>/file` 返回原始字节；md 内联，非 md 只有白名单（pdf/图片）允许 inline，其余强制 attachment。PDF 尚未接受，放开顺序见 `deploy/idea.conf` 注释。
+- ZIP 条目：`GET /api/items/<id>/entries` 返回 `{archive:{id,filename,size,entries}, items:[{index,name,size,is_md,mime}]}`；`GET /api/items/<id>/file?entry=<index>` 预览/下载单条目（非 md 未 dl → 415，前端显示“该格式不支持预览，可下载”）；不带 entry 的 `?dl=1` 下载整个原始 zip。
+- 上传件也进入 sync：`state=done` 会包含上传 md/zip，脚本拉走后照常 `POST /pulled`；`origin/format` 只是元数据，脚本不依赖它们做分支。
+- CSRF：应用层中间件拒绝 `Sec-Fetch-Site` 非 `same-origin/none` 或 `Origin` 与 Host 不一致的写请求（§12）。
 
 ### 7.7 运维
 
@@ -2470,11 +2489,16 @@ nginx -t && systemctl reload nginx
 因为 API **也走 Basic Auth**，且**不返回 CORS 头**：
 
 - **CORS**：nginx **不**加 `Access-Control-Allow-Origin`。浏览器的跨源请求会被拦（预检失败）。**这正是我们要的**——没有任何合法场景需要跨源。
-- **CSRF**：Basic Auth 的凭据是**浏览器自动附带**的，跨源页面发 `fetch` 时凭据默认**不跨源发送**（`credentials` 默认 `same-origin`），所以三方页面拿不到你的响应。加上 `X-Frame-Options DENY` 和 `Referrer-Policy: no-referrer`，三方页面也无法把你的页面嵌进去做点击劫持。
+- **CSRF**：除了 Basic Auth + 不返回 CORS 头之外，应用层 `app/main.py` 还有一道中间件：
+  - 非 `GET/HEAD/OPTIONS` 请求，若 `Sec-Fetch-Site` 存在且不是 `same-origin` / `none` → 403；
+  - 若 `Origin` 存在且其 netloc 与 `Host` 不一致 → 403；
+  - 两个头都缺失（curl / TestClient / 旧客户端）时放行，保持命令行可用。
+  - 403 返回 `{"detail":"跨站请求被拒绝"}`。应用层仍然零鉴权，鉴权只归 nginx。
+- **X-Frame-Options**：普通页面/API 仍是 `DENY`；`/api/items/<id>/file` 单独用 `SAMEORIGIN`，否则同源 iframe 预览 PDF/图片会白屏。
 
 > **一句话**：方案里没有任何合法场景需要跨源，**CORS 这块整个消失了**——这是相对"浏览器回传渲染后 DOM"那套做法最实在的一处减法。
 >
-> **一个诚实的补充**：纯 Basic Auth 不再像 `X-Token` 那样"自定义头本身就是 CSRF 令牌"。但在这个场景里**不构成风险**：浏览器对跨源请求默认不带凭据，而方案里没有任何需要跨源的合法场景。**如果将来真要加跨源功能，这一条必须重新评估。**
+> **如果将来真要加跨源功能，CSRF 中间件和 X-Frame-Options 都必须重新评估。**
 
 ---
 
@@ -3166,37 +3190,26 @@ grep -oE 'src="[^"]*"|href="[^"]*"' /srv/idea/static/index.html | grep -E 'https
 
 ---
 
-## 17. 后续规划（只预留，不实现）
+## 17. 后续规划
 
-### 17.1 md 直接上传
+### 17.1 md 直接上传（已实现）
 
-**你提的需求**："有时候可能会有一些 md 文件直接上传，不过这是以后的事了。目前只预留，或者写到后续规划里面。"
+`POST /api/uploads` 已实现（契约见 §7.6），本轮决定：
 
-**现状说明**：现阶段你的 md 是**手动拷到个人电脑**再整理 push，**不上传到网站**。所以本方案**不实现上传接口**，只把**将来要用的东西提前定好**，避免以后新旧文件格式打架。
+| 决策 | 内容 |
+|---|---|
+| 去重 | 跨来源正文 sha256：URL 抓取过的正文再上传也算 `duplicated`，不按 engine 分流 |
+| 自带 front-matter | 只采纳 `title` / `tags`；`created` 用上传时间；其它自定义字段不保留，避免双层 front-matter 和不可控字段污染 |
+| `engine` | 实际值 `upload:md`（不是裸 `upload`） |
+| 并发 | 查重 + 分配 id + 两次写由单进程 `threading.Lock` 保护；**多 worker 不在支持范围** |
+| 状态 | 对外只用 `done`/`pulled`（与链接一致）；`done/<id>.upload` 是内部标记，仅用于上传保留/回收站识别，不参与 UI 状态 |
+| 保留 | `upload_max_items=500`，按 id 从旧到新删除（写 gone + 删 raw/md/标记）；与 ring_limit 只删 pulled 解耦 |
+| 回收站 | md、raw、`.upload` 标记一起移动/恢复/删除 |
+| 预览 | `/api/items/<id>/file` 返回原始字节；仅 md/pdf/图片白名单 inline，其余 attachment |
 
-**已经预留好的部分**（这些是"真预留"，不是文档里写一句"以后可以做"）：
+**已实现 zip**：`.zip` 走 `data/archives/<id>/`（manifest + 按索引的文件），顶层列表显示压缩包，箭头展开子条目；md 条目复用阅读器，非 md 只显示信息页 + 下载。安全边界见 §7.6。
 
-| 预留项 | 位置 | 内容 |
-|---|---|---|
-| `engine` 值域 | §5.2.1 | 加上 `engine: "upload"` |
-| `sha256` 字段 | §5.2 | 现在就要用（判断人工修改）+ 未来上传去重 |
-| 按 engine 分流去重 | §7.1 | `fetch:` 开头按 URL 去重，`upload` 按正文哈希去重 |
-| 空内容检查例外 | §5.3.1 | `engine=upload` 时跳过 100 字符检查 |
-| 端点位置 | §7.6 | `POST /api/ingest-md` |
-
-**将来实现时要做的事**（约 40 行）：
-
-```
-POST /api/ingest-md
-Content-Type: text/markdown
-
-<裸 md>
-→ {"id": "..."}
-```
-
-- 解析用户自带的 front-matter（如果有），**保留用户字段**，只补 `id` / `created` / `engine` / `sha256`
-- 同名字段以**用户为准**，`id` 除外（服务器强制生成）
-- 落进 `done/`，走和抓取完全一样的生命周期（pulled → 环形上限 → gone）
+**还没有实现**：PDF、rar、7z、tar 的接收。前端 iframe/树形分支和 `/file` 端点已预留；放开 rar/7z/tar 需要先补对应安全解析器，不能直接把扩展名加入白名单。
 
 **一个需要澄清的场景**（你提的"换服务器"）：
 
@@ -3487,7 +3500,7 @@ Content-Type: text/markdown
 | 项 | 决定 | 说明 |
 |---|---|---|
 | **千问 / ChatGPT / Claude 适配器** | **都不做** | ChatGPT 本机超时（WinError 10060）、Claude 403 地区限制、Kimi 样本无效、千问样本过期（§18.5）。**没有实测依据的东西不写进方案** |
-| **md 上传** | **本阶段不上传**，只预留字段与规则 | §17.1 |
+| **md 上传** | **已实现**（`.md`/`.markdown`）；PDF 等仍不接收 | §7.6、§17.1 |
 
 **还剩什么需要你提供**（不影响方案定稿，只影响我能不能直接写代码）：
 

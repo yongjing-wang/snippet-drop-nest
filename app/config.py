@@ -48,6 +48,17 @@ DEFAULTS = {
         "trash_keep_days": "30",
         "min_content_chars": "100",
         "max_body_bytes": "5242880",
+        # 上传文档单文件大小上限（字节），默认 10 MiB
+        "upload_max_bytes": "10485760",
+        # 单次请求文件数上限、单次请求总字节上限、上传条目保留上限
+        "upload_max_files": "20",
+        "upload_max_total_bytes": "41943040",
+        "upload_max_items": "500",
+        # zip 解压安全边界
+        "archive_max_files": "200",
+        "archive_max_uncompressed_bytes": "104857600",
+        "archive_max_entry_bytes": "20971520",
+        "archive_max_path_depth": "20",
     },
     "worker": {
         "poll_interval": "3",
@@ -119,6 +130,10 @@ class Config:
         self.failed_dir = os.path.join(self.data_dir, "failed")
         self.gone_dir = os.path.join(self.data_dir, "gone")
         self.trash_dir = os.path.join(self.data_dir, "trash")
+        # 上传文档的原始文件（data/uploads/<id>.<ext>）——与 done/ 里的
+        # 处理稿分开存：预览二进制文件、原样下载都靠它。
+        self.uploads_dir = os.path.join(self.data_dir, "uploads")
+        self.archives_dir = os.path.join(self.data_dir, "archives")
 
         # ---- 上限值 ----
         self.ring_limit = self._int("limits", "ring_limit")
@@ -131,6 +146,16 @@ class Config:
         self.trash_keep_days = self._int("limits", "trash_keep_days")
         self.min_content_chars = self._int("limits", "min_content_chars")
         self.max_body_bytes = self._int("limits", "max_body_bytes")
+        self.upload_max_bytes = self._int("limits", "upload_max_bytes")
+        self.upload_max_files = self._int("limits", "upload_max_files")
+        self.upload_max_total_bytes = self._int("limits", "upload_max_total_bytes")
+        self.upload_max_items = self._int("limits", "upload_max_items")
+        self.archive_max_files = self._int("limits", "archive_max_files")
+        self.archive_max_uncompressed_bytes = self._int(
+            "limits", "archive_max_uncompressed_bytes")
+        self.archive_max_entry_bytes = self._int(
+            "limits", "archive_max_entry_bytes")
+        self.archive_max_path_depth = self._int("limits", "archive_max_path_depth")
 
         # ---- worker ----
         self.poll_interval = self._float("worker", "poll_interval")
@@ -179,7 +204,8 @@ class Config:
     def ensure_dirs(self):
         """建好所有目录（幂等）。"""
         for d in (self.data_dir, self.queue_dir, self.done_dir,
-                  self.failed_dir, self.gone_dir, self.trash_dir, self.log_dir):
+                  self.failed_dir, self.gone_dir, self.trash_dir,
+                  self.uploads_dir, self.archives_dir, self.log_dir):
             os.makedirs(d, exist_ok=True)
 
 

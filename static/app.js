@@ -1,5 +1,5 @@
 /* ============================================================
- * idea · 采集站前端（纯静态，原生 JS）
+ * SnippetDropNest 前端（纯静态，原生 JS）
  * §9 布局：左侧列表 + 右侧阅读区
  * §9.4 marked + DOMPurify 渲染
  * 接口契约见方案 §7
@@ -10,6 +10,7 @@
 /* ---------- 配置 ---------- */
 const API = {
   links:    "/api/links",
+  uploads:  "/api/uploads",
   items:    "/api/items",
   trash:    "/api/trash",
 };
@@ -29,7 +30,15 @@ const TAG_CLASS = {
   "安全":     "tag-sec",
   "生活":     "tag-life",
 };
-function tagClass(t) { return TAG_CLASS[t] || "tag-default"; }
+function tagClass(t) {
+  const key = String(t == null ? "" : t);
+  // 用 hasOwnProperty，避免 "constructor"/"toString" 之类原型键命中。
+  // 返回值统一 esc，模板里 class="${tagClass(t)}" 不再依赖调用方。
+  if (Object.prototype.hasOwnProperty.call(TAG_CLASS, key)) {
+    return esc(TAG_CLASS[key]);
+  }
+  return "tag-default";
+}
 
 /* 站点头像：按域名算一个稳定色相（0~359），英文首字母作标识 */
 function hueOf(domain) {
@@ -49,6 +58,11 @@ const state = {
   total: 0,
   offset: 0,
   filter: "",
+  submitMode: "link",       // link | upload
+  uploading: false,
+  expandedArchives: new Set(),
+  archiveEntries: {},       // id -> {archive, items}
+  activeEntryKey: null,     // archiveId:index
   activeId: null,
   activeEl: null,
   loading: false,
@@ -111,6 +125,41 @@ function truncate(s, n) {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
+function fmtSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fmtLabel(format) {
+  return String(format || "md").toUpperCase();
+}
+
+/* 上传拒绝原因 → 用户看得懂的一句话（后端 reason 是稳定枚举） */
+const UPLOAD_REASON = {
+  unsupported_type: "格式不支持（PDF 等即将支持）",
+  too_large: "文件超过大小上限",
+  empty: "空文件",
+  invalid_encoding: "不是 UTF-8 文本",
+  not_text: "不是有效的文本文件",
+  io_error: "写入失败，请重试",
+  archive_invalid: "压缩包无效或已损坏",
+  archive_encrypted: "压缩包不能加密",
+  archive_too_many_files: "压缩包文件数量超限",
+  archive_too_large: "压缩包解压后体积超限",
+  archive_empty: "压缩包是空的",
+  archive_unsafe_path: "压缩包包含不安全路径",
+};
+function uploadReason(reason) {
+  return UPLOAD_REASON[reason] || "上传失败";
+}
+
+function isUploadItem(it) {
+  return !!it && (it.origin === "upload" || it.state === "uploaded");
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
@@ -132,38 +181,51 @@ async function api(path, opts = {}) {
 /* ---------- 提交链接 §7.1 ---------- */
 async function submitLinks() {
   const ta = $("#submit-urls");
-  const tip = $("#submit-tip");
   const urls = ta.value.split("\n").map(s => s.trim()).filter(Boolean);
   if (!urls.length) { ta.focus(); return; }
   if (urls.length > 20) {
-    showTip(tip, "一次最多 20 条", "err");
+    _failProcess("一次最多提交 20 条链接");
     return;
   }
   const btn = $("#submit-btn");
   const original = ta.value;
   btn.disabled = true;
   ta.value = "";                 // 立刻清空：点了就有反馈
-  showTip(tip, "提交中…");
+  _startProcess("提交中…");
   try {
     const r = await api(API.links, {
       method: "POST",
       body: JSON.stringify({ urls }),
     });
-    const acc = (r.accepted || []).length;
+    const accRows = r.accepted || [];
+    const acc = accRows.length;
     const dup = (r.duplicated || []).length;
     const rej = (r.rejected || []).length;
-    const parts = [];
-    if (acc) parts.push(`已提交 ${acc}`);
-    if (dup) parts.push(`重复 ${dup}`);
-    if (rej) parts.push(`拒绝 ${rej}`);
-    showTip(tip, parts.join(" · ") || "已提交", "ok");
-    // 立即刷新 + 两次补刷（worker 3s 轮询，队列→done 有延迟）
-    loadList();
-    setTimeout(loadList, 1500);
-    setTimeout(loadList, 4000);
+    const ids = accRows.map(x => x && x.id).filter(Boolean);
+    _addProcessIds(ids, "link", acc, rej, dup);
+
+    // 立即刷新；若当前筛选会把新链接藏起来，切到「全部」。
+    if (acc && state.filter && state.filter !== "done") {
+      setFilter("");                 // 内部会 loadList()
+    } else {
+      loadList();
+    }
+
+    if (acc && ids.length) {
+      _ensureProcessPolling();
+    } else if (acc) {
+      // 合同里 accepted 应带 id；万一没有，至少别让状态卡在解析中。
+      _showProcess(_processCounts() + " · 解析完成", "ok");
+      _scheduleProcessClear(2000);
+    } else {
+      const parts = [];
+      if (dup) parts.push(`重复 ${dup}`);
+      if (rej) parts.push(`拒绝 ${rej}`);
+      _failProcess("提交完成：" + (parts.join(" · ") || "没有新增链接"), 4500);
+    }
   } catch (e) {
     ta.value = original;        // 失败恢复，别丢用户粘贴的内容
-    showTip(tip, "提交失败：" + e.message, "err");
+    _failProcess("提交失败：" + e.message);
   } finally {
     btn.disabled = false;
   }
@@ -173,6 +235,285 @@ function showTip(el, text, kind) {
   el.textContent = text;
   el.className = "tip" + (kind ? " " + kind : "");
   if (kind === "ok") setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 3500);
+}
+
+/* ---------- 提交/上传后的持续状态机 ----------
+ *
+ * 不依赖固定 setTimeout 猜“完成”：提交成功后按 accepted ids 轮询
+ * /api/items，直到这些 id 出现在 done/pulled/failed 列表里。
+ * 列表刷新、筛选、批量、回收站都不会碰这个元素。
+ */
+const PROCESS = {
+  pending: new Set(),
+  linkTotal: 0,
+  uploadTotal: 0,
+  linkRejected: 0,
+  uploadRejected: 0,
+  duplicated: 0,
+  failed: 0,
+  pollTimer: 0,
+  clearTimer: 0,
+  finishTimer: 0,
+  startedAt: 0,
+  visible: false,
+  phase: "idle",
+};
+
+function _processEl() {
+  return $("#process-status");
+}
+
+function _processCounts() {
+  const parts = [];
+  const accepted = PROCESS.linkTotal + PROCESS.uploadTotal;
+  if (accepted) parts.push(`已提交 ${accepted}`);
+  const rejected = PROCESS.linkRejected + PROCESS.uploadRejected;
+  if (rejected) parts.push(`失败 ${rejected}`);
+  if (PROCESS.duplicated) parts.push(`重复 ${PROCESS.duplicated}`);
+  return parts.join(" · ");
+}
+
+function _showProcess(text, kind) {
+  const el = _processEl();
+  if (!el) return;
+  el.hidden = false;
+  el.classList.remove("closing");
+  el.className = "process-status" + (kind ? " " + kind : "");
+  $("#process-status-text").textContent = text;
+  PROCESS.visible = true;
+}
+
+function _cancelProcessClear() {
+  if (PROCESS.clearTimer) {
+    clearTimeout(PROCESS.clearTimer);
+    PROCESS.clearTimer = 0;
+  }
+  const el = _processEl();
+  if (el) el.classList.remove("closing");
+}
+
+function _resetProcess() {
+  if (PROCESS.pollTimer) {
+    clearInterval(PROCESS.pollTimer);
+    PROCESS.pollTimer = 0;
+  }
+  if (PROCESS.finishTimer) {
+    clearTimeout(PROCESS.finishTimer);
+    PROCESS.finishTimer = 0;
+  }
+  _cancelProcessClear();
+  PROCESS.pending.clear();
+  PROCESS.linkTotal = 0;
+  PROCESS.uploadTotal = 0;
+  PROCESS.linkRejected = 0;
+  PROCESS.uploadRejected = 0;
+  PROCESS.duplicated = 0;
+  PROCESS.failed = 0;
+  PROCESS.visible = false;
+  PROCESS.phase = "idle";
+  const el = _processEl();
+  if (el) {
+    el.hidden = true;
+    el.className = "process-status";
+    $("#process-status-text").textContent = "";
+  }
+}
+
+function _startProcess(text) {
+  _cancelProcessClear();
+  if (PROCESS.finishTimer) {
+    clearTimeout(PROCESS.finishTimer);
+    PROCESS.finishTimer = 0;
+  }
+  PROCESS.startedAt = Date.now();
+  // 上一轮已经淡出清理过 → 重新从零开始；仍在显示则保留累计计数。
+  if (!PROCESS.visible) {
+    PROCESS.linkTotal = 0;
+    PROCESS.uploadTotal = 0;
+    PROCESS.linkRejected = 0;
+    PROCESS.uploadRejected = 0;
+    PROCESS.duplicated = 0;
+    PROCESS.failed = 0;
+    PROCESS.pending.clear();
+  }
+  PROCESS.phase = "pending";
+  _showProcess(text || "处理中…", "pending");
+}
+
+function _pendingText() {
+  return (_processCounts() || "处理中") + " · 解析中…";
+}
+
+function _scheduleProcessClear(ms) {
+  _cancelProcessClear();
+  PROCESS.clearTimer = setTimeout(() => {
+    PROCESS.clearTimer = 0;
+    const el = _processEl();
+    if (!el) return;
+    el.classList.add("closing");
+    PROCESS.clearTimer = setTimeout(_resetProcess, 280);
+  }, ms);
+}
+
+function _finishProcess() {
+  if (PROCESS.pending.size) return;
+  // 让“解析中”至少可见 800ms，避免响应太快时用户只看到结果、
+  // 看不到过程；完成判定本身仍完全由轮询结果驱动。
+  const remain = 800 - (Date.now() - PROCESS.startedAt);
+  if (remain > 0) {
+    if (PROCESS.finishTimer) clearTimeout(PROCESS.finishTimer);
+    PROCESS.finishTimer = setTimeout(_finishProcess, remain);
+    return;
+  }
+  PROCESS.finishTimer = 0;
+  if (PROCESS.pollTimer) {
+    clearInterval(PROCESS.pollTimer);
+    PROCESS.pollTimer = 0;
+  }
+  PROCESS.phase = "done";
+  let text = (_processCounts() || "处理完成") + " · 解析完成";
+  if (PROCESS.failed) text += `（${PROCESS.failed} 条失败）`;
+  _showProcess(text, PROCESS.failed ? "err" : "ok");
+  _scheduleProcessClear(2000);
+}
+
+async function _pollProcess() {
+  if (!PROCESS.pending.size) {
+    _finishProcess();
+    return;
+  }
+  let changed = false;
+  try {
+    const r = await api(`${API.items}?limit=500&offset=0`);
+    const byId = new Map((r.items || []).map(x => [x.id, x]));
+    for (const id of Array.from(PROCESS.pending)) {
+      const item = byId.get(id);
+      if (!item) continue;
+      PROCESS.pending.delete(id);
+      changed = true;
+      if (item.state === "failed") PROCESS.failed++;
+    }
+  } catch (_) {
+    // 网络抖动不判失败，下一轮继续
+  }
+  if (changed) loadList();
+  if (!PROCESS.pending.size) {
+    _finishProcess();
+  } else {
+    PROCESS.phase = "pending";
+    _showProcess(_pendingText(), "pending");
+  }
+}
+
+function _ensureProcessPolling() {
+  if (!PROCESS.pollTimer) {
+    PROCESS.pollTimer = setInterval(_pollProcess, 1000);
+    // 不要用固定等待猜完成；这里只是立刻查一次，之后仍以接口结果为准。
+    _pollProcess();
+  }
+}
+
+function _addProcessIds(ids, kind, accepted, rejected, duplicated) {
+  if (kind === "link") {
+    PROCESS.linkTotal += accepted || 0;
+    PROCESS.linkRejected += rejected || 0;
+  } else {
+    PROCESS.uploadTotal += accepted || 0;
+    PROCESS.uploadRejected += rejected || 0;
+  }
+  PROCESS.duplicated += duplicated || 0;
+  for (const id of ids || []) if (id) PROCESS.pending.add(id);
+  if (PROCESS.pending.size) {
+    PROCESS.phase = "pending";
+    _showProcess(_pendingText(), "pending");
+    _ensureProcessPolling();
+  }
+}
+
+function _failProcess(text, ms) {
+  if (PROCESS.pollTimer) {
+    clearInterval(PROCESS.pollTimer);
+    PROCESS.pollTimer = 0;
+  }
+  PROCESS.pending.clear();
+  PROCESS.phase = "error";
+  _showProcess(text, "err");
+  _scheduleProcessClear(typeof ms === "number" ? ms : 4500);
+}
+
+/* ---------- 链接 / 上传文档 双模式 §7.1b ---------- */
+function setSubmitMode(mode) {
+  state.submitMode = mode;
+  $$("#submit-mode .seg").forEach(b => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  const link = $("#pane-link"), upload = $("#pane-upload");
+  if (link) link.hidden = mode !== "link";
+  if (upload) upload.hidden = mode !== "upload";
+  if (mode === "link") {
+    const ta = $("#submit-urls");
+    if (ta) setTimeout(() => ta.focus(), 0);
+  } else {
+    const dz = $("#dropzone");
+    if (dz) setTimeout(() => dz.focus(), 0);
+  }
+}
+
+/* 上传不再常驻列文件行；成功/失败只进共享状态区。
+ * 多文件仍走一次 multipart 请求，逐文件错误压成状态区的一句摘要。 */
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length || state.uploading) return;
+
+  _startProcess(`上传中…（${files.length} 个文件）`);
+
+  const form = new FormData();
+  files.forEach(f => form.append("files", f, f.name));
+
+  state.uploading = true;
+  const dz = $("#dropzone");
+  if (dz) dz.classList.add("busy");
+  try {
+    const res = await fetch(API.uploads, { method: "POST", body: form });
+    let body = {};
+    try { body = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      throw new Error((body && body.detail) || `${res.status} ${res.statusText}`);
+    }
+
+    const accRows = body.accepted || [];
+    const acc = accRows.length;
+    const dup = (body.duplicated || []).length;
+    const rejected = body.rejected || [];
+    const rej = rejected.length;
+    const acceptedIds = accRows.map(x => x && x.id).filter(Boolean);
+    _addProcessIds(acceptedIds, "upload", acc, rej, dup);
+
+    // 上传件现在就是普通 done 条目；当前筛选若会藏起来就切到「待拉取」。
+    if (acc && state.filter && state.filter !== "done") {
+      setFilter("done");
+    } else {
+      loadList();
+    }
+
+    if (acc && acceptedIds.length) {
+      _ensureProcessPolling();
+    } else if (acc) {
+      _showProcess(_processCounts() + " · 解析完成", "ok");
+      _scheduleProcessClear(2000);
+    } else if (rej) {
+      const reason = uploadReason((rejected[0] || {}).reason);
+      _failProcess(`上传完成：${rej} 个文件失败（${reason}）`, 4500);
+    } else {
+      _showProcess(`上传完成：重复 ${dup}`, "ok");
+      _scheduleProcessClear(2500);
+    }
+  } catch (e) {
+    _failProcess("上传失败：" + e.message);
+  } finally {
+    state.uploading = false;
+    if (dz) dz.classList.remove("busy");
+  }
 }
 
 /* ---------- 列表 §7.2 ----------
@@ -275,7 +616,7 @@ function renderListInner() {
       $(".empty-sub", empty).textContent = "切换到「全部」看看";
     } else {
       $(".empty-title", empty).textContent = "这里还什么都没有";
-      $(".empty-sub", empty).textContent = "在上方粘贴一个链接试试";
+      $(".empty-sub", empty).textContent = "粘贴一个链接，或上传 Markdown 文档";
     }
     return;
   }
@@ -315,6 +656,11 @@ function renderListInner() {
         else deleteItem(id, el);
       });
     });
+    const zipToggle = $(".zip-toggle", el);
+    if (zipToggle) zipToggle.addEventListener("click", e => {
+      e.stopPropagation();
+      toggleArchive(id);
+    });
   });
   if (state.activeId) {
     const cur = $(`.item[data-id="${CSS.escape(state.activeId)}"]`, ul);
@@ -344,9 +690,15 @@ function renderListInner() {
 function renderItem(it) {
   const isPulled = it.state === "pulled";
   const isFailed = it.state === "failed";
+  const isUpload = isUploadItem(it);
+  const isZip = isUpload && String(it.format || "").toLowerCase() === "zip";
+  const fmt = fmtLabel(it.format);
+  const expanded = state.expandedArchives.has(it.id);
   const cls = ["item"];
   if (isPulled) cls.push("pulled");
   if (isFailed) cls.push("failed");
+  if (isUpload) cls.push("upload-item");
+  if (isZip) cls.push("zip-item");
   if (it.id === state.activeId) cls.push("active");
   if (state.batchMode && state.selected.has(it.id)) cls.push("selected");
 
@@ -371,12 +723,29 @@ function renderItem(it) {
   const titleText = isFailed
     ? `<svg width="13" height="13" style="vertical-align:-2px;color:var(--danger)"><use href="#i-alert"/></svg> ${esc(truncate(it.title || "抓取失败", 48))}`
     : esc(truncate(it.title || "(无标题)", 48));
-  // 标题做成外链：点标题 → 新标签页打开原网页（§9.2）；点卡片其他区域 → 右侧读正文
-  const title = it.source
+  // 标题做成外链：点标题 → 新标签页打开原网页（§9.2）；点卡片其他区域 → 右侧读正文。
+  // 上传文档没有「原网页」，标题就是纯文本（原文外链在阅读区也隐藏）。
+  const title = (it.source && !isUpload)
     ? `<a class="item-link" href="${esc(it.source)}" target="_blank" rel="noopener noreferrer" title="${esc(it.source)}">${titleText}<svg class="ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-external"/></svg></a>`
     : titleText;
 
   const words = it.words ? `${it.words} 字` : "";
+  // 上传文档来源行显示文件名 + 格式徽标；URL 条目保持「域名 · 时间」。
+  const sourceLine = isUpload
+    ? `<span class="item-domain" title="${esc(it.filename || "原文件")}">
+         <span class="fmt-badge">${esc(fmt)}</span>${esc(truncate(it.filename || "原文件", 34))}
+         ${isZip ? `<span class="archive-count">${it.entries || 0} 个文件</span>` : ""}
+         <span class="dot"></span>${fmtTime(it.created)}
+       </span>`
+    : `<span class="item-domain">${esc(it.domain || "未知来源")}<span class="dot"></span>${fmtTime(it.created)}</span>`;
+
+  const zipToggle = (isZip && !state.batchMode)
+    ? `<button class="zip-toggle${expanded ? " open" : ""}" type="button"
+         title="${expanded ? "收起压缩包" : "展开压缩包"}"
+         aria-expanded="${expanded ? "true" : "false"}">
+         <svg><use href="#i-chevron-r"/></svg>
+       </button>`
+    : "";
 
   // 改标题的铅笔：失败条目不给。后端 PATCH /title 对 failed 一律 400
   // （routes.py「失败条目标题是固定的」——失败记录里没有正文，标题是错误摘要，
@@ -388,14 +757,17 @@ function renderItem(it) {
   return `
     <li class="${cls.join(" ")}" data-id="${esc(it.id)}">
       ${state.batchMode ? `<span class="item-check"><input type="checkbox" ${state.selected.has(it.id) ? "checked" : ""} aria-label="选择这条"></span>` : ""}
-      <div class="site-avatar" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>
+      ${zipToggle}
+      ${isUpload
+        ? `<div class="site-avatar file${isZip ? " zip" : ""}" style="--h:${hueOf(it.filename || it.title)}" title="${esc(fmt)} 文件">${isZip ? '<svg class="zip-avatar"><use href="#i-archive"/></svg>' : esc(fmt)}</div>`
+        : `<div class="site-avatar" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>`}
       <div class="item-body">
         <div class="item-title-row">
           <div class="item-title">${title}</div>
           ${titleEditBtn}
         </div>
         <div class="item-line">
-          <span class="item-domain">${esc(it.domain || "未知来源")}<span class="dot"></span>${fmtTime(it.created)}</span>
+          ${sourceLine}
           ${badge}
         </div>
         <div class="item-tags">
@@ -406,7 +778,29 @@ function renderItem(it) {
           ${words ? `<span class="item-words">${words}</span>` : ""}
         </div>
       </div>
-    </li>`;
+    </li>
+    ${isZip && expanded ? renderArchiveChildren(it) : ""}`;
+}
+
+function renderArchiveChildren(it) {
+  const data = state.archiveEntries[it.id];
+  if (!data) {
+    return `<li class="archive-children"><div class="archive-loading">加载中…</div></li>`;
+  }
+  const rows = (data.items || []).map(item => {
+    const key = `${it.id}:${item.index}`;
+    const active = state.activeEntryKey === key ? " active" : "";
+    const noPrev = item.is_md ? "" : " no-preview";
+    const size = fmtSize(item.size);
+    return `<div class="archive-child${active}${noPrev}"
+              data-archive-id="${esc(it.id)}" data-entry-index="${item.index}"
+              title="${esc(item.name)}">
+      <svg class="ac-ico"><use href="#${item.is_md ? "i-file" : "i-archive"}"/></svg>
+      <span class="ac-name">${esc(item.name)}</span>
+      <span class="ac-size">${esc(size)}</span>
+    </div>`;
+  }).join("");
+  return `<li class="archive-children">${rows || '<div class="archive-loading">（空）</div>'}</li>`;
 }
 
 function renderPager() {
@@ -421,12 +815,193 @@ function renderPager() {
   $("#next-btn").disabled = state.offset + limit >= total;
 }
 
+/* ---------- 压缩包树 ---------- */
+async function loadArchiveEntries(id) {
+  if (state.archiveEntries[id]) return state.archiveEntries[id];
+  const r = await api(`${API.items}/${encodeURIComponent(id)}/entries`);
+  state.archiveEntries[id] = r;
+  return r;
+}
+
+async function toggleArchive(id) {
+  if (state.expandedArchives.has(id)) {
+    state.expandedArchives.delete(id);
+    renderList();
+    return;
+  }
+  state.expandedArchives.add(id);
+  renderList();
+  try {
+    await loadArchiveEntries(id);
+  } catch (e) {
+    state.expandedArchives.delete(id);
+    toast("压缩包内容加载失败：" + e.message);
+  }
+  renderList();
+}
+
+function _markArchiveActive(id, entryKey) {
+  state.activeId = id;
+  state.activeEntryKey = entryKey;
+  $$("#list .item").forEach(el => {
+    const on = el.dataset.id === id;
+    el.classList.toggle("active", on);
+    if (on) state.activeEl = el;
+  });
+  $$("#list .archive-child").forEach(el => {
+    const key = `${el.dataset.archiveId}:${el.dataset.entryIndex}`;
+    el.classList.toggle("active", key === entryKey);
+  });
+}
+
+async function openArchiveEntry(id, entry, index) {
+  // 首次点击时不依赖父行是否选中，也不依赖 list 重绘是否刚好完成：
+  // 缓存缺失就先把 manifest 拉完，再按 index 找到条目进入预览。
+  let data = state.archiveEntries[id];
+  if (!data) {
+    try {
+      data = await loadArchiveEntries(id);
+    } catch (e) {
+      toast("压缩包内容加载失败：" + e.message);
+      return;
+    }
+  }
+  const archiveMeta = data.archive || {};
+  const zipName = archiveMeta.filename || "";
+  const wanted = (entry && entry.index !== undefined) ? entry.index : index;
+  entry = (data.items || []).find(x => x.index === wanted) || entry;
+  if (!entry) {
+    toast("压缩包条目不存在");
+    return;
+  }
+
+  _markArchiveActive(id, `${id}:${entry.index}`);
+  // 直接点树内条目时也必须自己把阅读区显示出来；不能依赖之前点过父行。
+  $("#viewer-empty").hidden = true;
+  $("#viewer").hidden = false;
+  const viewerPane = $(".viewer");
+  if (viewerPane) viewerPane.scrollTop = 0;
+
+  if (!entry.is_md) {
+    renderArchiveUnsupported(id, entry, zipName, archiveMeta);
+    return;
+  }
+  const fileUrl = `${API.items}/${encodeURIComponent(id)}/file?entry=${entry.index}`;
+  try {
+    const md = await api(fileUrl, { headers: { "Accept": "text/markdown" } });
+    renderMarkdown(id, md, {
+      entry,
+      zipId: id,
+      zipName,
+      title: entry.name.split("/").pop() || entry.name,
+      filename: entry.name,
+      size: entry.size,
+      breadcrumb: [zipName, entry.name],
+    });
+  } catch (e) {
+    $("#view-content").innerHTML =
+      `<p style="color:var(--danger)">条目加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+function bindArchiveDelegation() {
+  const list = $("#list");
+  if (!list || list.dataset.archiveBound === "1") return;
+  list.dataset.archiveBound = "1";
+  // 事件委托：列表因轮询/筛选重绘时，子条目点击不会丢。
+  list.addEventListener("click", e => {
+    const child = e.target.closest(".archive-child");
+    if (!child || !list.contains(child)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (state.batchMode) return;
+    const id = child.dataset.archiveId;
+    const index = parseInt(child.dataset.entryIndex, 10);
+    const data = state.archiveEntries[id];
+    const entry = data && (data.items || []).find(x => x.index === index);
+    openArchiveEntry(id, entry, index);
+  });
+}
+
+function renderArchiveUnsupported(id, entry, zipName, archiveMeta) {
+  const name = entry.name.split("/").pop() || entry.name;
+  const fileUrl = `${API.items}/${encodeURIComponent(id)}/file?entry=${entry.index}`;
+  const zipUrl = `${API.items}/${encodeURIComponent(id)}/file?dl=1`;
+  $("#viewer-empty").hidden = true;
+  $("#viewer").hidden = false;
+  $("#view-src-text").textContent = `${zipName} / ${entry.name}`;
+  const av = $("#view-avatar");
+  if (av) {
+    av.textContent = fmtLabel((entry.name.split(".").pop() || "?"));
+    av.style.setProperty("--h", hueOf(entry.name));
+    av.classList.add("file");
+  }
+  $("#view-title").textContent = name;
+  $("#view-meta").innerHTML =
+    `<span class="fmt-badge">${esc(fmtLabel(entry.name.split(".").pop()))}</span>
+     <span class="meta-words">${esc(fmtSize(entry.size))}</span>`;
+  setBreadcrumb([zipName, entry.name]);
+  const dl = $("#view-dl");
+  dl.href = `${fileUrl}&dl=1`;
+  dl.setAttribute("download", name);
+  dl.title = "下载此文件";
+  dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载此文件';
+  const dl2 = $("#view-dl2");
+  // 页尾不再重复“下载此文件”，只保留整包下载。
+  if (dl2) dl2.hidden = true;
+  $("#view-zip").hidden = true;
+  const zip2 = $("#view-zip2");
+  if (zip2) {
+    zip2.href = zipUrl;
+    zip2.hidden = false;
+  }
+  $("#view-open").hidden = true;
+  const open2 = $("#view-open2");
+  if (open2) open2.hidden = true;
+  const modeBox = $("#viewmode");
+  if (modeBox) modeBox.hidden = true;
+  const copyBtn = $("#view-copy");
+  if (copyBtn) copyBtn.hidden = true;
+  const copyBtn2 = $("#view-copy2");
+  if (copyBtn2) copyBtn2.hidden = true;
+  const c = $("#view-content");
+  c.className = "view-content";
+  c.innerHTML = `<div class="archive-unsupported">
+      <svg class="au-ico"><use href="#i-file"/></svg>
+      <h3>该格式不支持预览，可下载</h3>
+      <p>压缩包内文件：${esc(entry.name)}</p>
+      <p>请使用顶部「下载此文件」，或页尾「下载整个压缩包」。</p>
+    </div>`;
+  const inner = $(".viewer-inner");
+  if (inner) inner.classList.remove("has-toc");
+  const tocList = $("#toc-list");
+  if (tocList) tocList.innerHTML = "";
+  state.currentBody = "";
+  state.currentMd = "";
+  state.viewMode = "read";
+  updateProgress();
+}
+
+function setBreadcrumb(parts) {
+  const el = $("#view-breadcrumb");
+  if (!el) return;
+  const clean = (parts || []).filter(Boolean);
+  if (!clean.length) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = clean.map((p, i) => {
+    const cls = i === clean.length - 1 ? "crumb crumb-current" : "crumb";
+    return `${i ? '<span class="crumb-sep">/</span>' : ""}<span class="${cls}" title="${esc(p)}">${esc(p)}</span>`;
+  }).join("");
+}
+
 /* ---------- 正文 §7.3 + §9.4 ---------- */
 async function openItem(id, el) {
   if (state.activeEl) state.activeEl.classList.remove("active");
-  el.classList.add("active");
+  if (el) el.classList.add("active");
   state.activeId = id;
   state.activeEl = el;
+  state.activeEntryKey = null;
+  setBreadcrumb([]);
 
   $("#viewer-empty").hidden = true;
   $("#viewer").hidden = false;
@@ -434,21 +1009,41 @@ async function openItem(id, el) {
   // 滚到顶
   $(".viewer").scrollTop = 0;
 
+  const it = state.items.find(x => x.id === id);
+  // 二进制预览分支：format != md 的上传文档直接用 /file 塞进 iframe。
+  // 现在后端只收 md，但 PDF/图片以后放开扩展名即可走这里，前端不用改。
+  const itemFmt = String((it && it.format) || "md").toLowerCase();
+  if (isUploadItem(it) && itemFmt !== "md" && itemFmt !== "zip") {
+    renderFilePreview(id, it);
+    return;
+  }
+
   try {
     const md = await api(`${API.items}/${encodeURIComponent(id)}`, {
       headers: { "Accept": "text/markdown" },
     });
-    renderMarkdown(id, md);
+    if (it && String(it.format || "").toLowerCase() === "zip") {
+      renderMarkdown(id, md, {
+        zip: it,
+        breadcrumb: [it.filename || it.title, `${it.entries || 0} 个文件`],
+      });
+    } else {
+      renderMarkdown(id, md);
+    }
   } catch (e) {
     $("#view-content").innerHTML =
       `<p style="color:var(--danger)">正文加载失败：${esc(e.message)}</p>`;
   }
 }
 
-function renderMarkdown(id, mdText) {
+function renderMarkdown(id, mdText, ctx) {
   const { fm, body } = splitFrontmatter(mdText);
-
-  const title = fm.title || "(无标题)";
+  ctx = ctx || {};
+  const entry = ctx.entry || null;
+  const archiveId = ctx.zipId || (ctx.zip && ctx.zip.id) || null;
+  const isArchiveEntry = !!entry;
+  const isZip = !!(ctx.zip || archiveId);
+  const title = ctx.title || fm.title || "(无标题)";
   const domain = fm.domain || "";
   const created = fmtTimeFull(fm.created);
   const tags = (fm.tags || []).map(t =>
@@ -456,29 +1051,101 @@ function renderMarkdown(id, mdText) {
   const words = fm.words ? `${fm.words} 字` : "";
   const rtime = fm.words ? ` · 约 ${Math.max(1, Math.round(fm.words / 300))} 分钟` : "";
   const engine = fm.engine || "";
+  const isUpload = fm.origin === "upload" || isArchiveEntry || isZip;
+  const fmt = isArchiveEntry ? "MD" : fmtLabel(fm.format);
+  const filename = ctx.filename || fm.filename || "";
+  const size = fmtSize(isArchiveEntry ? ctx.size : fm.size);
   const engineLabel = engine.startsWith("fetch:")
-    ? `<span style="color:var(--text-tertiary)">· ${esc(engine.slice(6))} 抓取</span>` : "";
+    ? `<span style="color:var(--text-tertiary)">· ${esc(engine.slice(6))} 抓取</span>`
+    : engine.startsWith("upload:")
+      ? `<span style="color:var(--text-tertiary)">· 本地上传</span>` : "";
 
-  $("#view-src-text").textContent = `${domain} · ${created}`;
+  $("#view-src-text").textContent = isArchiveEntry
+    ? `${ctx.zipName || ""} / ${filename}`
+    : isZip
+      ? `${fmt} · ${filename} · ${created}`
+      : isUpload
+        ? `${fmt} · ${filename || "原文件"} · ${created}`
+        : `${domain} · ${created}`;
   const av = $("#view-avatar");
   if (av) {
-    av.textContent = initialOf(domain);
-    av.style.setProperty("--h", hueOf(domain));
+    av.textContent = isUpload ? fmt : initialOf(domain);
+    av.style.setProperty("--h",
+      hueOf(isUpload ? (filename || title) : domain));
+    av.classList.toggle("file", isUpload);
   }
   $("#view-title").textContent = title;
-  $("#view-meta").innerHTML = `${tags} <span class="meta-words">${words}${rtime}</span> ${engineLabel}`;
+  setBreadcrumb(ctx.breadcrumb || (isZip ? [filename, `${fm.entries || 0} 个文件`] : []));
+  const fmtChip = isUpload ? `<span class="fmt-badge">${esc(fmt)}</span>` : "";
+  const sizeText = isUpload && size ? ` · ${esc(size)}` : "";
+  const entryText = isZip && !isArchiveEntry && fm.entries
+    ? ` · ${fm.entries} 个文件` : "";
+  $("#view-meta").innerHTML =
+    `${fmtChip}${tags} <span class="meta-words">${words}${sizeText}${entryText}${rtime}</span> ${engineLabel}`;
 
+  // 下载：压缩包条目/整包优先；普通上传走原文件；URL 条目下载处理稿。
   const dl = $("#view-dl");
-  dl.href = `${API.items}/${encodeURIComponent(id)}?dl=1`;
-  dl.setAttribute("download", `${id}.md`);
   const dl2 = $("#view-dl2");
-  if (dl2) {
-    dl2.href = `${API.items}/${encodeURIComponent(id)}?dl=1`;
-    dl2.setAttribute("download", `${id}.md`);
+  const zipUrl = `${API.items}/${encodeURIComponent(id)}/file?dl=1`;
+  const zipBtn = $("#view-zip");
+  const zipBtn2 = $("#view-zip2");
+  if (dl2) dl2.hidden = false;
+  if (isArchiveEntry) {
+    const fileUrl = `${API.items}/${encodeURIComponent(id)}/file?entry=${entry.index}`;
+    const dlName = filename.split("/").pop() || filename || "entry";
+    dl.href = `${fileUrl}&dl=1`;
+    dl.setAttribute("download", dlName);
+    dl.title = "下载此文件";
+    dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载此文件';
+    // 条目顶部只下载此文件；页尾只保留整包下载，不再重复单文件。
+    if (dl2) dl2.hidden = true;
+    zipBtn.hidden = true;
+    if (zipBtn2) {
+      zipBtn2.href = zipUrl;
+      zipBtn2.hidden = false;
+    }
+  } else if (isZip) {
+    const dlName = filename || `${id}.zip`;
+    dl.href = zipUrl;
+    dl.setAttribute("download", dlName);
+    dl.title = "下载整个压缩包";
+    dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载整个压缩包';
+    // 顶层索引只保留顶部这一个“下载整个压缩包”，页尾不再重复。
+    if (dl2) dl2.hidden = true;
+    zipBtn.hidden = true;
+    if (zipBtn2) zipBtn2.hidden = true;
+  } else if (isUpload) {
+    const fileUrl = `${API.items}/${encodeURIComponent(id)}/file`;
+    const dlName = filename || `${id}.${fm.format || "md"}`;
+    dl.href = `${fileUrl}?dl=1`;
+    dl.setAttribute("download", dlName);
+    dl.title = "下载原文件";
+    dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载';
+    if (dl2) {
+      dl2.href = `${fileUrl}?dl=1`;
+      dl2.setAttribute("download", dlName);
+      dl2.innerHTML = '<svg><use href="#i-dl"/></svg>下载原文件';
+    }
+    zipBtn.hidden = true;
+    if (zipBtn2) zipBtn2.hidden = true;
+  } else {
+    const mdUrl = `${API.items}/${encodeURIComponent(id)}?dl=1`;
+    dl.href = mdUrl;
+    dl.setAttribute("download", `${id}.md`);
+    dl.title = "下载 Markdown";
+    dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载';
+    if (dl2) {
+      dl2.href = mdUrl;
+      dl2.setAttribute("download", `${id}.md`);
+      dl2.innerHTML = '<svg><use href="#i-dl"/></svg>下载 md';
+    }
+    zipBtn.hidden = true;
+    if (zipBtn2) zipBtn2.hidden = true;
   }
+
   const open = $("#view-open");
   const open2 = $("#view-open2");
-  if (fm.source) {
+  if (fm.source && !isUpload) {
     open.href = fm.source; open.hidden = false;
     if (open2) { open2.href = fm.source; open2.hidden = false; }
   } else {
@@ -486,10 +1153,83 @@ function renderMarkdown(id, mdText) {
     if (open2) open2.hidden = true;
   }
 
+  // md 走 marked，源码模式 / 复制源码都在；二进制预览会自己隐藏这些控件。
+  const modeBox = $("#viewmode");
+  if (modeBox) modeBox.hidden = false;
+  const copyBtn = $("#view-copy");
+  if (copyBtn) copyBtn.hidden = false;
+  const copyBtn2 = $("#view-copy2");
+  if (copyBtn2) copyBtn2.hidden = false;
+
   // 记住当前正文，供「阅读 / 源码」切换
   state.currentBody = body;
   state.currentMd = mdText;
   setViewMode("read");
+}
+
+/* 二进制文件预览（PDF/图片等，format != md）：
+ * 用原始文件端点塞 iframe，正文区不再走 marked。 */
+function renderFilePreview(id, it) {
+  const fmt = fmtLabel(it.format);
+  const filename = it.filename || `${id}.${it.format || "bin"}`;
+  const created = fmtTimeFull(it.created);
+  const size = fmtSize(it.size);
+  const fileUrl = `${API.items}/${encodeURIComponent(id)}/file`;
+
+  $("#view-src-text").textContent = `${fmt} · ${filename} · ${created}`;
+  const av = $("#view-avatar");
+  if (av) {
+    av.textContent = fmt;
+    av.style.setProperty("--h", hueOf(filename));
+    av.classList.add("file");
+  }
+  $("#view-title").textContent = it.title || filename;
+  $("#view-meta").innerHTML =
+    `<span class="fmt-badge">${esc(fmt)}</span>
+     ${size ? `<span class="meta-words">${esc(size)}</span>` : ""}`;
+
+  const dl = $("#view-dl");
+  dl.href = `${fileUrl}?dl=1`;
+  dl.setAttribute("download", filename);
+  dl.title = "下载原文件";
+  const dl2 = $("#view-dl2");
+  if (dl2) {
+    dl2.href = `${fileUrl}?dl=1`;
+    dl2.setAttribute("download", filename);
+    dl2.innerHTML = '<svg><use href="#i-dl"/></svg>下载原文件';
+  }
+  $("#view-open").hidden = true;
+  const open2 = $("#view-open2");
+  if (open2) open2.hidden = true;
+  setBreadcrumb([]);
+  $("#view-zip").hidden = true;
+  const zip2 = $("#view-zip2");
+  if (zip2) zip2.hidden = true;
+
+  // 二进制没有「源码」可读，也没有 Markdown 可复制。
+  const modeBox = $("#viewmode");
+  if (modeBox) modeBox.hidden = true;
+  const copyBtn = $("#view-copy");
+  if (copyBtn) copyBtn.hidden = true;
+  const copyBtn2 = $("#view-copy2");
+  if (copyBtn2) copyBtn2.hidden = true;
+
+  const c = $("#view-content");
+  c.className = "view-content file-preview-wrap";
+  c.innerHTML = `<div class="file-preview">
+      <iframe src="${esc(fileUrl)}" title="${esc(filename)}"></iframe>
+    </div>
+    <p class="file-preview-note">浏览器不支持内嵌预览时，请
+      <a href="${esc(fileUrl)}?dl=1" download="${esc(filename)}">下载原文件</a>。</p>`;
+  const inner = $(".viewer-inner");
+  if (inner) inner.classList.remove("has-toc");
+  const tocList = $("#toc-list");
+  if (tocList) tocList.innerHTML = "";
+
+  state.currentBody = "";
+  state.currentMd = "";
+  state.viewMode = "read";
+  updateProgress();
 }
 
 /* 阅读模式 / 源码模式切换（§9.4） */
@@ -507,7 +1247,12 @@ function setViewMode(mode) {
     c.className = "view-content prose";
     let html;
     try {
-      html = DOMPurify.sanitize(marked.parse(state.currentBody || ""));
+      html = DOMPurify.sanitize(marked.parse(state.currentBody || ""), {
+        // 上传的 md 不能带进 <style>/<form>/iframe 等能覆盖阅读区 UI 或
+        // 绕过同源策略的标签；style 属性同样禁掉。
+        FORBID_TAGS: ["style", "form", "iframe", "object", "embed"],
+        FORBID_ATTR: ["style"],
+      });
     } catch (e) {
       html = `<p style="color:var(--danger)">渲染失败：${esc(e.message)}</p>`;
     }
@@ -931,19 +1676,27 @@ function renderTrash(items) {
   }
   empty.hidden = true;
   $("#trash-batch").hidden = false;
-  box.innerHTML = items.map(it => `
+  box.innerHTML = items.map(it => {
+    const up = isUploadItem(it);
+    const fmt = fmtLabel(it.format);
+    return `
     <div class="trash-item${state.trashSelected.has(it.id) ? " selected" : ""}" data-id="${esc(it.id)}">
       <input type="checkbox" class="trash-check" aria-label="选择这条" ${state.trashSelected.has(it.id) ? "checked" : ""}>
-      <div class="site-avatar sm" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>
+      ${up
+        ? `<div class="site-avatar sm file" style="--h:${hueOf(it.filename || it.title)}">${esc(fmt)}</div>`
+        : `<div class="site-avatar sm" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>`}
       <div class="trash-body">
         <div class="trash-title" title="${esc(it.title || "")}">${esc(truncate(it.title || "(无标题)", 72))}</div>
-        <div class="trash-meta">${esc(it.domain || "未知来源")} · 删除于 ${fmtTimeFull(it.trashed_at)} · 剩余 ${it.days_left} 天</div>
+        <div class="trash-meta">${up
+          ? `<span class="fmt-badge">${esc(fmt)}</span> ${esc(it.filename || "原文件")}`
+          : esc(it.domain || "未知来源")} · 删除于 ${fmtTimeFull(it.trashed_at)} · 剩余 ${it.days_left} 天</div>
       </div>
       <div class="trash-actions">
         <button class="btn btn-sm" type="button" data-act="restore">恢复</button>
         <button class="btn btn-sm danger" type="button" data-act="purge">彻底删除</button>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
   $$(".trash-item", box).forEach(el => {
     const id = el.dataset.id;
     $(".trash-check", el).addEventListener("click", e => {
@@ -990,7 +1743,7 @@ function updateTrashBar() {
 async function batchRestoreTrash() {
   const ids = [...state.trashSelected];
   if (!ids.length) return;
-  if (!confirm(`恢复选中的 ${ids.length} 条？\n\n它们会回到原来的列表（待拉取 / 失败）。`)) return;
+  if (!confirm(`恢复选中的 ${ids.length} 条？\n\n它们会回到原来的列表（待拉取 / 已拉取 / 失败）。`)) return;
   const btn = $("#trash-restore-sel");
   btn.disabled = true;
   let ok = 0, fail = 0, firstErr = "";
@@ -1204,14 +1957,82 @@ function closeTagModal() {
   tagEditId = null;
 }
 
+/* ---------- 筛选 ---------- */
+function setFilter(stateValue) {
+  state.filter = stateValue;
+  state.offset = 0;
+  $$("#filter-tabs .seg").forEach(t => {
+    t.classList.toggle("active", t.dataset.state === stateValue);
+  });
+  if (state.batchMode) toggleBatchMode(false);
+  loadList();
+}
+
 /* ---------- 事件绑定 ---------- */
 function bind() {
+  // 提交模式：链接 / 上传文档
+  $$("#submit-mode .seg").forEach(btn => {
+    btn.addEventListener("click", () => setSubmitMode(btn.dataset.mode));
+  });
+
   $("#submit-btn").addEventListener("click", submitLinks);
   $("#submit-urls").addEventListener("keydown", e => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submitLinks();
   });
 
+  // 上传：点击选择 + 拖拽多文件
+  const dz = $("#dropzone");
+  const fileInput = $("#file-input");
+  if (dz && fileInput) {
+    dz.addEventListener("click", e => {
+      if (e.target === fileInput) return;
+      fileInput.click();
+    });
+    dz.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      uploadFiles(fileInput.files);
+      fileInput.value = "";     // 允许再次选同一个文件
+    });
+    ["dragenter", "dragover"].forEach(ev => {
+      dz.addEventListener(ev, e => {
+        if (state.submitMode !== "upload") return;
+        e.preventDefault();
+        dz.classList.add("drag");
+      });
+    });
+    dz.addEventListener("dragleave", e => {
+      if (e.relatedTarget && dz.contains(e.relatedTarget)) return;
+      dz.classList.remove("drag");
+    });
+    dz.addEventListener("drop", e => {
+      if (state.submitMode !== "upload") return;
+      e.preventDefault();
+      dz.classList.remove("drag");
+      if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files);
+    });
+    // 拖到页面其他位置时不要让浏览器直接打开文件（会离开当前页面）；
+    // 只在「上传文档」模式下拦截，链接模式保持浏览器默认行为。
+    document.addEventListener("dragover", e => {
+      if (state.submitMode !== "upload") return;
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+        e.preventDefault();
+      }
+    });
+    document.addEventListener("drop", e => {
+      if (state.submitMode !== "upload") return;
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+        e.preventDefault();
+      }
+    });
+  }
+
   $("#refresh-btn").addEventListener("click", loadList);
+  bindArchiveDelegation();
 
   // 批量删除
   $("#batch-btn").addEventListener("click", () => toggleBatchMode());
@@ -1257,14 +2078,7 @@ function bind() {
   window.addEventListener("resize", placeTocToggle);
 
   $$("#filter-tabs .seg").forEach(tab => {
-    tab.addEventListener("click", () => {
-      $$("#filter-tabs .seg").forEach(t => t.classList.remove("active"));
-      tab.classList.add("active");
-      state.filter = tab.dataset.state;
-      state.offset = 0;
-      if (state.batchMode) toggleBatchMode(false);
-      loadList();
-    });
+    tab.addEventListener("click", () => setFilter(tab.dataset.state));
   });
 
   $("#prev-btn").addEventListener("click", () => {

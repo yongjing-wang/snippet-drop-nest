@@ -224,7 +224,8 @@ check("limit 回显", d["limit"] == 200, d["limit"])
 check("offset 回显", d["offset"] == 0, d["offset"])
 
 # 列表项字段齐全（前端 app.js 用到）
-need = ("id", "title", "source", "domain", "created", "tags", "words", "state", "error")
+need = ("id", "title", "source", "domain", "created", "tags", "words",
+        "state", "error", "format", "origin", "filename", "size", "entries")
 for it in d["items"]:
     missing = [k for k in need if k not in it]
     check("列表项 %s 字段齐全" % it["id"][:16], not missing, missing)
@@ -371,14 +372,18 @@ check("非失败条目重试 → 404", r.status_code == 404, r.status_code)
 # ================================================================ 10. 删除
 section("10. DELETE /api/items/{id}")
 make_done("20260104-101010-cccc", source="https://c.example.com/z", domain="c.example.com")
+# 现行语义：删除一律移入回收站（不再要求 force），彻底删除时才写 gone 日志。
 r = client.delete("/api/items/20260104-101010-cccc")
-check("未拉走条目删除 → 409（要求 force=1）", r.status_code == 409, r.status_code)
-
-r = client.delete("/api/items/20260104-101010-cccc?force=1")
-check("force=1 删除 200", r.status_code == 200, r.text[:200])
-check("文件已删除",
+check("未拉走条目删除 → 200（移入回收站）", r.status_code == 200, r.status_code)
+check("文件已移出 done/",
       "20260104-101010-cccc.md" not in os.listdir(cfg.done_dir),
       os.listdir(cfg.done_dir))
+check("文件已在回收站",
+      "20260104-101010-cccc.md" in os.listdir(cfg.trash_dir),
+      os.listdir(cfg.trash_dir))
+
+r = client.delete("/api/trash/20260104-101010-cccc")
+check("回收站彻底删除 → 200", r.status_code == 200, r.text[:200])
 gone_dir = cfg.gone_dir
 gone_files = os.listdir(gone_dir) if os.path.isdir(gone_dir) else []
 check("写了 gone 日志", any(f.endswith(".log") for f in gone_files), gone_files)
@@ -395,12 +400,12 @@ check("已拉走条目直接删 → 200", r.status_code == 200, r.status_code)
 # 失败条目删除
 make_failed("20260106-101010-eeee", url="https://e.example.com/gone")
 r = client.delete("/api/items/20260106-101010-eeee")
-check("失败条目删除 → 409", r.status_code == 409, r.status_code)
-r = client.delete("/api/items/20260106-101010-eeee?force=1")
-check("失败条目 force=1 删除 → 200", r.status_code == 200, r.status_code)
-check("失败条目文件已删",
+check("失败条目删除 → 200（移入回收站）", r.status_code == 200, r.status_code)
+check("失败条目文件已移出 failed/",
       "20260106-101010-eeee.md" not in os.listdir(cfg.failed_dir),
       os.listdir(cfg.failed_dir))
+r = client.delete("/api/trash/20260106-101010-eeee")
+check("失败条目从回收站彻底删除 → 200", r.status_code == 200, r.status_code)
 
 # ================================================================ 11. 前端字段对齐
 section("11. 前端 app.js 期望的字段")
@@ -408,11 +413,20 @@ r = client.get("/api/items")
 d = r.json()
 sample = d["items"][0]
 # 前端 renderItem 用到的字段
-for k in ("id", "title", "source", "domain", "created", "tags", "words", "state"):
+for k in ("id", "title", "source", "domain", "created", "tags", "words",
+          "state", "format", "origin", "filename", "size", "entries"):
     check("列表项有 %s" % k, k in sample, sample)
-check("state 取值合法", sample["state"] in ("done", "pulled", "failed"), sample["state"])
+check("state 取值收敛为 done/pulled/failed",
+      sample["state"] in ("done", "pulled", "failed"),
+      sample["state"])
 check("tags 是数组", isinstance(sample["tags"], list), type(sample["tags"]))
 check("words 是整数", isinstance(sample["words"], int), type(sample["words"]))
+# URL 条目默认值：format=md / origin=url / filename="" / size=0
+check("URL 条目默认 format=md", sample["format"] == "md", sample["format"])
+check("URL 条目默认 origin=url", sample["origin"] == "url", sample["origin"])
+check("URL 条目 filename 为空", sample["filename"] == "", sample["filename"])
+check("URL 条目 size=0", sample["size"] == 0, sample["size"])
+check("URL 条目 entries=0", sample["entries"] == 0, sample["entries"])
 
 # 正文 front-matter 字段（前端 renderMarkdown 解析）
 md = client.get("/api/items/20260102-101010-aaaa").text

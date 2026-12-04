@@ -87,7 +87,7 @@ note "加固段：$([ "$HARDEN" -eq 1 ] && echo '会跑（--harden）' || echo '
 say "[1/10] 建用户和目录"
 id -u idea >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin idea
 mkdir -p "$APP"/{app,static,logs,venv} "$OFFLINE/wheels"
-mkdir -p "$APP"/data/{queue,done,failed,gone}
+mkdir -p "$APP"/data/{queue,done,failed,gone,uploads,trash,archives}
 mkdir -p /var/www/certbot                     # ACME HTTP-01 的根（§13）
 
 # 1a. 拷代码和页面。用 tar 而不是 cp -r：一是避开「拷进已存在目录多一层」的坑，
@@ -106,7 +106,9 @@ install -m 600 -o idea -g idea "$SRC/config.ini" "$APP/app/config.ini"
 chown -R idea:idea "$APP"
 # data/ 和 logs/ 必须 idea 可写（写入全靠 os.replace，目录不可写就抓不了）
 chmod 750 "$APP/data" "$APP/data/queue" "$APP/data/done" \
-           "$APP/data/failed" "$APP/data/gone" "$APP/logs"
+           "$APP/data/failed" "$APP/data/gone" \
+           "$APP/data/uploads" "$APP/data/trash" \
+           "$APP/data/archives" "$APP/logs"
 # ⚠️ $APP 不能是 750：nginx worker 跑在 www-data，而 idea 账户的文件
 #    在 750 下对「other」完全不可达 → / 和 /app.js 直接 403
 #    （Permission denied，见 /var/log/nginx/error.log）。
@@ -284,6 +286,33 @@ server {
         add_header Cache-Control            "no-store"  always;
         add_header X-Content-Type-Options   nosniff     always;
         add_header X-Frame-Options          DENY        always;
+        add_header Referrer-Policy          no-referrer always;
+    }
+    # 上传：放宽 body 上限（与 upload_max_total_bytes=40MiB 对齐）
+    location = /api/uploads {
+        client_max_body_size 42m;
+        limit_req zone=api burst=30 nodelay;
+        proxy_pass         http://127.0.0.1:$CFG_PORT;
+        proxy_set_header   Host              \$host;
+        proxy_set_header   X-Real-IP         \$remote_addr;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_set_header   Authorization     \$http_authorization;
+        proxy_read_timeout 60s;
+        add_header X-Content-Type-Options   nosniff     always;
+        add_header X-Frame-Options          DENY        always;
+        add_header Referrer-Policy          no-referrer always;
+    }
+    # 原文件预览：同源 iframe 允许（否则 PDF/图片白屏）
+    location ~ ^/api/items/[^/]+/file$ {
+        limit_req zone=api burst=30 nodelay;
+        proxy_pass         http://127.0.0.1:$CFG_PORT;
+        proxy_set_header   Host              \$host;
+        proxy_set_header   X-Real-IP         \$remote_addr;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_set_header   Authorization     \$http_authorization;
+        proxy_read_timeout 30s;
+        add_header X-Content-Type-Options   nosniff     always;
+        add_header X-Frame-Options          SAMEORIGIN  always;
         add_header Referrer-Policy          no-referrer always;
     }
     location /api/ {

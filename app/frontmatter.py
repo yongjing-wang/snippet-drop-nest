@@ -16,9 +16,15 @@ import os
 import re
 
 FM_FIELDS = ("id", "title", "source", "domain", "created",
-             "tags", "tags_manual", "engine", "words", "sha256")
+             "tags", "tags_manual", "engine", "words", "sha256",
+             # 上传文档的扩展字段（URL 条目不写，保持原有 10 字段不变）
+             "format", "origin", "filename", "size", "entries")
 
 _LINE_RE = re.compile(r"^([A-Za-z0-9_]+):\s*(.*)$")
+
+# 只有闭合块里至少出现一个已知字段，才认作 front-matter。
+# 否则正文开头的水平线（---\n一句话\n---）会被误当 front-matter 吃掉。
+FRONTMATTER_KEYS = frozenset(FM_FIELDS)
 
 
 def _fm_str(k, v):
@@ -44,6 +50,24 @@ def build_frontmatter(meta):
         "words: " + str(int(meta.get("words") or 0)),
         _fm_str("sha256", meta.get("sha256", "")),
     ]
+    # 上传文档扩展字段：只有 meta 里真的带了才写。
+    # URL 抓取条目的 meta 没有这几个键 → 仍然是原来固定的 10 个字段，
+    # 既有文件格式、前后端解析口径都不变。
+    for key in ("format", "origin", "filename"):
+        if meta.get(key) not in (None, ""):
+            lines.append(_fm_str(key, meta.get(key)))
+    if meta.get("size") is not None and meta.get("size") != "":
+        try:
+            size_value = int(meta.get("size"))
+        except (TypeError, ValueError):
+            size_value = 0
+        lines.append("size: " + str(size_value))
+    if meta.get("entries") is not None and meta.get("entries") != "":
+        try:
+            entries_value = int(meta.get("entries"))
+        except (TypeError, ValueError):
+            entries_value = 0
+        lines.append("entries: " + str(entries_value))
     for key, value in (meta.get("extra") or {}).items():
         lines.append(_fm_str(key, value))
     return "\n".join(lines) + "\n"
@@ -105,6 +129,10 @@ def _split_flagged(md_text):
     if end == -1:
         return {}, md_text or "", False
     fm = parse_frontmatter("\n".join(lines[1:end]))
+    # 一块 "--- ... ---" 只有在解析出已知字段时才算 front-matter。
+    # 否则它是正文里的水平线分隔块，必须原样保留。
+    if not any(k in FRONTMATTER_KEYS for k in fm):
+        return {}, md_text or "", False
     body = "\n".join(lines[end + 1:]).lstrip("\n")
     return fm, body, True
 

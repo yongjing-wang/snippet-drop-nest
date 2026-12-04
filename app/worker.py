@@ -97,6 +97,9 @@ class Worker(threading.Thread):
         ids = store.list_queue_ids(cfg.queue_dir)
         if not ids:
             return False
+        # 运行中 data/ 可能被人工/清理脚本删掉；queue 能读到说明有任务，
+        # 此时把 done/failed/trash/archives 等目标目录补回来，避免 WinError 3。
+        cfg.ensure_dirs()
         ids.sort()                      # 先进先出
         id_ = ids[0]
 
@@ -128,6 +131,8 @@ class Worker(threading.Thread):
 
     def _process(self, id_, url, started):
         cfg = self.cfg
+        # 直接调用 _process（测试/未来调用方）也不能假设目录存在。
+        cfg.ensure_dirs()
         created = store.id_to_created(id_)
         domain = store.url_domain(url)
 
@@ -215,6 +220,8 @@ class Worker(threading.Thread):
     def _fail_from_placeholder(self, id_, url, exc, created, placeholder,
                                started=None, in_done=False):
         cfg = self.cfg
+        # 失败路径同样自愈：failed/ 可能被删，placeholder 搬移不能失败。
+        cfg.ensure_dirs()
         error_kind = getattr(exc, "kind", None) or "error"
         detail = str(getattr(exc, "message", None) or exc)[:400]
         status = getattr(exc, "status", None)

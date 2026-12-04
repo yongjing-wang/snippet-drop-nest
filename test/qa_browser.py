@@ -12,7 +12,9 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -171,16 +173,31 @@ with sync_playwright() as pw:
     section("1. 页面加载")
     resp = page.goto(BASE + "/", wait_until="networkidle", timeout=30000)
     check("首页 HTTP 200", resp and resp.status == 200, resp and resp.status)
-    check("标题非空", bool(page.title()), page.title())
+    check("页面 title=SnippetDropNest", page.title() == "SnippetDropNest", page.title())
+    check("品牌名为 SnippetDropNest",
+          page.locator(".brand-name").inner_text().strip() == "SnippetDropNest",
+          page.locator(".brand-name").inner_text())
+    check("页头没有中文品牌副标题", page.locator(".brand-sub").count() == 0,
+          page.locator(".brand-sub").all_inner_texts())
+    visible_text = page.locator("body").inner_text().lower()
+    check("可见 UI 不含旧品牌 idea/采集站",
+          "采集站" not in visible_text and "idea" not in visible_text,
+          visible_text[:180].replace("\n", " | "))
     check("marked 已加载", page.evaluate("typeof marked !== 'undefined'"))
     check("DOMPurify 已加载", page.evaluate("typeof DOMPurify !== 'undefined'"))
     check("app.js 已执行（API 常量存在）", page.evaluate("typeof API === 'object'"))
     check("列表容器存在", page.locator("#list").count() == 1)
     check("提交框存在", page.locator("#submit-urls").count() == 1)
-    check("筛选 tabs 存在", page.locator("#filter-tabs .seg").count() == 4,
-          page.locator("#filter-tabs .seg").count())
+    tabs = page.locator("#filter-tabs .seg")
+    check("筛选 tabs 只有 4 个（全部/待拉取/已拉取/失败）",
+          tabs.count() == 4, tabs.count())
+    check("筛选 tab 不再有已上传",
+          page.locator('#filter-tabs .seg[data-state="uploaded"]').count() == 0
+          and "已上传" not in page.locator("#filter-tabs").inner_text(),
+          page.locator("#filter-tabs").inner_text())
     check("阅读区存在", page.locator("#viewer").count() == 1)
     check("无 JS 运行时错误", not PAGE_ERRORS, PAGE_ERRORS[:3])
+    page.screenshot(path=os.path.join(SHOT, "00_brand.png"))
     check("无资源 404/5xx", not NET_FAILS, NET_FAILS[:5])
     page.screenshot(path=os.path.join(SHOT, "01_load.png"), full_page=False)
 
@@ -387,6 +404,49 @@ with sync_playwright() as pw:
       document.querySelectorAll('img[src="x"]').forEach(n => n.remove());
     }""")
 
+    # ============================================================ 5a. 首次点击提交
+    section("5a. 首次点击提交（新页面第一次交互）")
+    p2 = ctx.new_page()
+    p2.set_viewport_size({"width": 1200, "height": 800})
+    first_posts = []
+    p2.on("request", lambda r: first_posts.append(r.url)
+          if r.method == "POST" and r.url.endswith("/api/links") else None)
+    p2.goto(BASE + "/", wait_until="networkidle")
+    # 第一次点击空提交：让 textarea 进入 focus 状态（触发旧的 focus 放大路径）
+    p2.click("#submit-btn")
+    # 用当前测试服务的首页做一个确实可访问的 URL，验证首次点击链路。
+    first_url = BASE + "/?first-click=%d" % int(time.time())
+    p2.fill("#submit-urls", first_url)
+    btn_before = p2.locator("#submit-btn").bounding_box()
+    ta_before = p2.locator("#submit-urls").bounding_box()
+    first_posts.clear()
+    # 只点这一次
+    p2.click("#submit-btn")
+    try:
+        p2.wait_for_function(
+            "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+            ".includes('已提交')", timeout=8000)
+    except Exception:
+        pass
+    p2.wait_for_timeout(200)
+    btn_after = p2.locator("#submit-btn").bounding_box()
+    ta_after = p2.locator("#submit-urls").bounding_box()
+    status = p2.locator("#process-status-text").inner_text()
+    check("首次单次点击只发 1 次 POST /api/links", len(first_posts) == 1,
+          first_posts)
+    check("首次单次点击立即进入已提交/解析中",
+          "已提交" in status and "解析中" in status, status)
+    check("提交按钮在点击前后不发生位移",
+          btn_before and btn_after
+          and abs(btn_before["y"] - btn_after["y"]) < 0.5,
+          {"before": btn_before, "after": btn_after})
+    check("输入框焦点/blur 不改变高度",
+          ta_before and ta_after
+          and abs(ta_before["height"] - ta_after["height"]) < 0.5,
+          {"before": ta_before, "after": ta_after})
+    p2.screenshot(path=os.path.join(SHOT, "07_first_click_parsing.png"))
+    p2.close()
+
     # ============================================================ 5. 提交
     section("5. 提交链接")
     page.fill("#submit-urls", "")
@@ -397,12 +457,22 @@ with sync_playwright() as pw:
 
     page.fill("#submit-urls", "not a url\nftp://x.com/a")
     page.click("#submit-btn")
-    page.wait_for_timeout(1200)
-    tip = page.locator("#submit-tip").inner_text() if page.locator("#submit-tip").count() else ""
+    # 等持续状态出现，避免慢请求时假失败。
+    try:
+        page.wait_for_function(
+            "() => ((document.querySelector('#process-status-text')||{}).textContent||'').trim() !== ''",
+            timeout=5000)
+    except Exception:
+        pass
+    tip = page.locator("#process-status-text").inner_text()
     check("非法链接有反馈", bool(tip.strip()), repr(tip))
+    # 清掉错误状态，避免影响后面合法提交的状态断言
+    page.wait_for_timeout(4800)
     page.screenshot(path=os.path.join(SHOT, "06_submit_invalid.png"))
 
-    good = "https://example.com/qa-new-page-%d" % int(time.time())
+    # 本机 1 号端口会快速 connection refused，worker 能很快把条目落到 failed/，
+    # 这样既能测状态机，又不依赖外网速度。
+    good = "http://127.0.0.1:1/qa-status-%d" % int(time.time())
     page.fill("#submit-urls", good)
     page.click("#submit-btn")
 
@@ -429,18 +499,53 @@ with sync_playwright() as pw:
         posted = False
     post_ms = (time.time() - t_post) * 1000
 
-    tip2 = page.locator("#submit-tip").inner_text() if page.locator("#submit-tip").count() else ""
-    check("合法链接提交有反馈", bool(tip2.strip()),
-          "tip=%r  等待%.0fms" % (tip2, post_ms))
-    page.screenshot(path=os.path.join(SHOT, "07_submit_ok.png"))
+    try:
+        page.wait_for_function(
+            "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+            ".includes('已提交')", timeout=8000)
+    except Exception:
+        pass
+    status_text = page.locator("#process-status-text").inner_text()
+    check("合法链接提交有持续反馈", bool(status_text.strip()),
+          "status=%r  等待%.0fms" % (status_text, post_ms))
+    check("链接提交后显示「已提交…解析中」",
+          "已提交" in status_text and "解析中" in status_text, status_text)
+    page.screenshot(path=os.path.join(SHOT, "07_submit_parsing.png"))
+
+    # 手动刷新列表不应冲掉持续状态
+    page.evaluate("() => loadList()")
+    page.wait_for_timeout(350)
+    during = page.locator("#process-status-text").inner_text()
+    check("手动刷新列表后仍保持解析中",
+          "解析中" in during, during)
+
+    try:
+        page.wait_for_function(
+            "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+            ".includes('解析完成')", timeout=25000)
+    except Exception:
+        pass
+    done_text = page.locator("#process-status-text").inner_text()
+    check("链接终态后显示解析完成", "解析完成" in done_text, done_text)
+    check("快速失败链接的终态提示包含失败",
+          "失败" in done_text, done_text)
+    page.screenshot(path=os.path.join(SHOT, "07b_submit_done.png"))
+    try:
+        page.wait_for_selector("#process-status[hidden]", state="attached",
+                               timeout=7000)
+        cleared = True
+    except Exception:
+        cleared = False
+    check("解析完成约 2 秒后淡出清除", cleared,
+          page.locator("#process-status").get_attribute("class"))
 
     ta_val = (page.input_value("#submit-urls") or "")
-    diag = "textarea=%r  tip=%r  等待%.0fms" % (ta_val, tip2, post_ms)
+    diag = "textarea=%r  status=%r  等待%.0fms" % (ta_val, done_text, post_ms)
     if not posted:
         diag += "  ← POST 未在 %dms 内落地（若后端正常，则是真缺陷）" % POST_TIMEOUT
     check("提交后 textarea 被清空", ta_val.strip() == "", diag)
 
-    # 提交后列表刷新情况（loadList 由 app.js:151 的 setTimeout(…, 800) 触发）
+    # 提交后列表刷新情况
     page.wait_for_timeout(500)
     after = page.locator("#list").inner_text()
 
@@ -598,6 +703,284 @@ with sync_playwright() as pw:
           or q.get("total", 0) >= 4,
           {"total": q.get("total"), "states": list(states.items())[:6]})
     print("   列表里的 state 取值:", sorted(set(states.values())))
+
+    # ============================================================ 12. 上传文档主路径
+    section("12. 上传文档主路径")
+    upload_title = "浏览器上传标题-%d" % int(time.time())
+    upload_body = "这是通过浏览器真实上传的 Markdown 正文。"
+    tmp_md = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".md", delete=False, encoding="utf-8")
+    tmp_md.write("# %s\n\n%s\n" % (upload_title, upload_body))
+    tmp_md.close()
+    try:
+        page.click('#submit-mode .seg[data-mode="upload"]')
+        page.set_input_files("#file-input", tmp_md.name)
+        try:
+            page.wait_for_function(
+                "() => { const t=(document.querySelector('#process-status-text')||{}).textContent||'';"
+                " return t.includes('已提交') && t.includes('解析中'); }",
+                timeout=10000)
+        except Exception:
+            pass
+        check("上传区不再有常驻文件行",
+              page.locator("#upload-list, .upload-row").count() == 0,
+              page.locator("#upload-list, .upload-row").count())
+        status_text = page.locator("#process-status-text").inner_text()
+        check("md 上传显示「已提交…解析中」",
+              "已提交" in status_text and "解析中" in status_text, status_text)
+        try:
+            page.wait_for_function(
+                "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+                ".includes('解析完成')", timeout=10000)
+        except Exception:
+            pass
+        check("md 上传后显示解析完成",
+              "解析完成" in page.locator("#process-status-text").inner_text(),
+              page.locator("#process-status-text").inner_text())
+        try:
+            page.wait_for_selector("#process-status[hidden]", state="attached",
+                                   timeout=7000)
+            status_cleared = True
+        except Exception:
+            status_cleared = False
+        check("md 上传状态约 2 秒后清除", status_cleared)
+
+        item = page.locator('#list .item:has-text("%s")' % upload_title)
+        try:
+            item.first.wait_for(state="visible", timeout=15000)
+        except Exception:
+            pass
+        check("上传文档出现在列表", item.count() > 0,
+              page.locator("#list").inner_text()[:200].replace("\n", " | "))
+        if item.count():
+            upload_id = item.first.get_attribute("data-id")
+            badge = item.first.locator(".badge").inner_text().strip()
+            check("上传条目 badge=待拉取", badge == "待拉取", badge)
+            page.screenshot(path=os.path.join(SHOT, "13_upload_pending.png"))
+            # sync 脚本走的 pulled API：上传件应和链接一样变为已拉取
+            pulled = page.evaluate("""async (id) => {
+              const r = await fetch('/api/items/' + encodeURIComponent(id) + '/pulled',
+                                    {method: 'POST'});
+              return {status: r.status, body: await r.json()};
+            }""", upload_id)
+            check("上传件可被 pulled API 标记", pulled.get("status") == 200, pulled)
+            page.evaluate("() => loadList()")
+            page.wait_for_timeout(700)
+            item = page.locator('#list .item:has-text("%s")' % upload_title)
+            if item.count():
+                pulled_badge = item.first.locator(".badge").inner_text().strip()
+                check("上传件标记后 badge=已拉取",
+                      pulled_badge == "已拉取", pulled_badge)
+                page.screenshot(path=os.path.join(SHOT, "13b_upload_pulled.png"))
+            item = page.locator('#list .item:has-text("%s")' % upload_title)
+            item.first.click()
+            page.wait_for_timeout(800)
+            check("点开上传文档后标题正确",
+                  page.locator("#view-title").inner_text().strip() == upload_title,
+                  page.locator("#view-title").inner_text())
+            body = page.locator("#view-content").inner_text()
+            check("点开上传文档后正文包含原文", upload_body in body, body[:160])
+            check("上传文档没有原文外链",
+                  page.locator("#view-open").is_hidden()
+                  and page.locator("#view-open2").is_hidden(),
+                  {"open": page.locator("#view-open").is_hidden(),
+                   "open2": page.locator("#view-open2").is_hidden()})
+            page.screenshot(path=os.path.join(SHOT, "13_upload_read.png"))
+    finally:
+        try:
+            os.remove(tmp_md.name)
+        except OSError:
+            pass
+
+    # ============================================================ 13. 上传压缩包
+    section("13. 上传压缩包主路径")
+    zip_title = "浏览器压缩包-%d" % int(time.time())
+    zip_dir = tempfile.mkdtemp(prefix="qa_zip_")
+    zip_path = os.path.join(zip_dir, zip_title + ".zip")
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("笔记.md", "# 压缩包内笔记\n\n这是 zip 内正文。\n")
+            z.writestr("docs/说明.md", "# 嵌套说明\n\n嵌套正文。\n")
+            z.writestr("assets/图.png", b"\x89PNG\r\n\x1a\nfake")
+        page.set_input_files("#file-input", zip_path)
+        try:
+            page.wait_for_function(
+                "() => { const t=(document.querySelector('#process-status-text')||{}).textContent||'';"
+                " return t.includes('已提交') && t.includes('解析中'); }",
+                timeout=10000)
+        except Exception:
+            pass
+        check("zip 上传区不再有常驻文件行",
+              page.locator("#upload-list, .upload-row").count() == 0,
+              page.locator("#upload-list, .upload-row").count())
+        zip_status = page.locator("#process-status-text").inner_text()
+        check("zip 上传显示「已提交…解析中」",
+              "已提交" in zip_status and "解析中" in zip_status, zip_status)
+        try:
+            page.wait_for_function(
+                "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+                ".includes('解析完成')", timeout=10000)
+        except Exception:
+            pass
+        check("zip 上传后显示解析完成",
+              "解析完成" in page.locator("#process-status-text").inner_text(),
+              page.locator("#process-status-text").inner_text())
+        try:
+            page.wait_for_selector("#process-status[hidden]", state="attached",
+                                   timeout=7000)
+            zip_status_cleared = True
+        except Exception:
+            zip_status_cleared = False
+        check("zip 上传状态约 2 秒后清除", zip_status_cleared)
+
+        # 新页面/刷新后的第一次交互：不点父行，直接展开并点 md。
+        page.reload(wait_until="networkidle")
+        page.wait_for_selector('#list .item:has-text("%s")' % zip_title,
+                               timeout=15000)
+        zip_item = page.locator('#list .item:has-text("%s")' % zip_title)
+        try:
+            zip_item.first.wait_for(state="visible", timeout=15000)
+        except Exception:
+            pass
+        check("压缩包出现在顶层列表", zip_item.count() > 0,
+              page.locator("#list").inner_text()[:240].replace("\n", " | "))
+        if zip_item.count():
+            check("压缩包显示文件数 badge",
+                  "3 个文件" in zip_item.first.inner_text(),
+                  zip_item.first.inner_text()[:180].replace("\n", " | "))
+            check("压缩包行状态=待拉取",
+                  zip_item.first.locator(".badge").inner_text().strip() == "待拉取",
+                  zip_item.first.locator(".badge").inner_text())
+            zip_item.first.locator(".zip-toggle").click()
+            page.wait_for_selector("#list .archive-child", timeout=10000)
+            check("展开后出现子条目", page.locator("#list .archive-child").count() == 3,
+                  page.locator("#list .archive-child").count())
+            md_child = page.locator('#list .archive-child:has-text("笔记.md")').first
+            check("md 子条目存在", md_child.count() > 0)
+            if md_child.count():
+                md_child.click()
+                page.wait_for_timeout(800)
+                check("zip 内 md 标题正确",
+                      page.locator("#view-title").inner_text().strip() == "笔记.md",
+                      page.locator("#view-title").inner_text())
+                check("zip 内 md 正文正确",
+                      "这是 zip 内正文。" in page.locator("#view-content").inner_text(),
+                      page.locator("#view-content").inner_text()[:160])
+                crumb = page.locator("#view-breadcrumb").inner_text()
+                check("右侧显示压缩包面包屑",
+                      zip_title in crumb and "笔记.md" in crumb, crumb)
+                check("zip 内 md 顶部不显示下载整包",
+                      page.locator("#view-zip").is_hidden(),
+                      page.locator("#view-zip").is_visible())
+                check("zip 内 md 顶部只显示下载此文件",
+                      "下载此文件" in page.locator("#view-dl").inner_text(),
+                      page.locator("#view-dl").inner_text())
+                visible_actions = page.evaluate("""() => ({
+                  file: Array.from(document.querySelectorAll('a,button'))
+                    .filter(el => el.offsetParent !== null
+                      && (el.textContent || '').trim() === '下载此文件').length,
+                  zip: Array.from(document.querySelectorAll('a,button'))
+                    .filter(el => el.offsetParent !== null
+                      && (el.textContent || '').trim() === '下载整个压缩包').length
+                })""")
+                check("zip 内 md 全页只有一个下载此文件",
+                      visible_actions["file"] == 1, visible_actions)
+                check("zip 内 md 页尾有且仅有一个下载整个压缩包",
+                      page.locator("#view-zip2").is_visible()
+                      and visible_actions["zip"] == 1, visible_actions)
+                page.screenshot(path=os.path.join(SHOT, "14a_archive_md.png"))
+                href = page.locator("#view-dl").get_attribute("href") or ""
+                check("单条目下载链接含 entry+dl",
+                      "entry=" in href and "dl=1" in href, href)
+                try:
+                    with page.expect_download(timeout=10000) as di:
+                        page.click("#view-dl")
+                    check("单条目下载触发 .md",
+                          di.value.suggested_filename.endswith(".md"),
+                          di.value.suggested_filename)
+                except Exception as e:
+                    check("单条目下载触发 .md", False, str(e)[:200])
+
+                # 条目页的整包动作在页尾；顶部只下载此文件。
+                zip_href = page.locator("#view-zip2").get_attribute("href") or ""
+                check("条目页整包下载链接指向原始 zip",
+                      zip_href.endswith("/file?dl=1"), zip_href)
+                try:
+                    with page.expect_download(timeout=10000) as dz:
+                        page.click("#view-zip2")
+                    check("条目页整包下载触发 .zip",
+                          dz.value.suggested_filename.endswith(".zip"),
+                          dz.value.suggested_filename)
+                except Exception as e:
+                    check("条目页整包下载触发 .zip", False, str(e)[:200])
+
+            # 再刷新一次，验证非 md 也是“第一次直接点击”即可打开。
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector('#list .item:has-text("%s")' % zip_title,
+                                   timeout=15000)
+            zip_item.first.locator(".zip-toggle").click()
+            page.wait_for_selector("#list .archive-child", timeout=10000)
+            nonmd = page.locator(
+                '#list .archive-child:has-text("assets/图.png")').first
+            check("非 md 子条目只列出", nonmd.count() > 0)
+            if nonmd.count():
+                nonmd.click()
+                page.wait_for_timeout(500)
+                info = page.locator("#view-content").inner_text()
+                check("非 md 显示不可预览信息",
+                      "该格式不支持预览，可下载" in info, info[:200])
+                check("非 md 信息卡内没有下载按钮",
+                      page.locator("#view-content a[download], #view-content .au-actions").count() == 0,
+                      page.locator("#view-content a[download]").count())
+                nonmd_actions = page.evaluate("""() => ({
+                  file: Array.from(document.querySelectorAll('a,button'))
+                    .filter(el => el.offsetParent !== null
+                      && (el.textContent || '').trim() === '下载此文件').length,
+                  zip: Array.from(document.querySelectorAll('a,button'))
+                    .filter(el => el.offsetParent !== null
+                      && (el.textContent || '').trim() === '下载整个压缩包').length
+                })""")
+                check("zip 内非 md 全页只有一个下载此文件",
+                      nonmd_actions["file"] == 1, nonmd_actions)
+                check("zip 内非 md 页尾有且仅有一个下载整个压缩包",
+                      page.locator("#view-zip2").is_visible()
+                      and nonmd_actions["zip"] == 1, nonmd_actions)
+            page.screenshot(path=os.path.join(SHOT, "14_archive.png"))
+
+            # 顶层压缩包索引页：全页只允许一个“下载整个压缩包”
+            zip_item.first.click()
+            page.wait_for_timeout(700)
+            check("顶层压缩包索引标题正确",
+                  page.locator("#view-title").inner_text().strip() == zip_title,
+                  page.locator("#view-title").inner_text())
+            top_actions = page.evaluate("""() => ({
+              zip: Array.from(document.querySelectorAll('a,button'))
+                .filter(el => el.offsetParent !== null
+                  && (el.textContent || '').trim() === '下载整个压缩包').length,
+              file: Array.from(document.querySelectorAll('a,button'))
+                .filter(el => el.offsetParent !== null
+                  && (el.textContent || '').trim() === '下载此文件').length
+            })""")
+            check("顶层压缩包页只有一个下载整个压缩包",
+                  top_actions["zip"] == 1, top_actions)
+            check("顶层压缩包页没有下载此文件", top_actions["file"] == 0,
+                  top_actions)
+            check("顶层压缩包下载按钮文案正确",
+                  "下载整个压缩包" in page.locator("#view-dl").inner_text(),
+                  page.locator("#view-dl").inner_text())
+            page.screenshot(path=os.path.join(SHOT, "15_archive_top.png"))
+            check("页面可见文本不含已上传",
+                  "已上传" not in page.locator("body").inner_text(),
+                  page.locator("#list").inner_text()[:180])
+    finally:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+        try:
+            os.rmdir(zip_dir)
+        except OSError:
+            pass
 
     browser.close()
 

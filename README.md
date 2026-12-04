@@ -1,4 +1,4 @@
-# 个人 Idea 采集站
+# SnippetDropNest
 
 把「刷到一个好链接」变成「存下来 + 抓成正文 + 打标签 + 以后能搜到」。
 **单用户、自托管、无数据库**——目录树本身就是状态。
@@ -16,7 +16,7 @@
 | `static/` | 前端（原生 HTML/CSS/JS，marked + DOMPurify 本地化，无构建步骤） |
 | `sync/idea-pull.py` | 本地同步脚本（把服务器上的条目拉进本地笔记库，见 §10） |
 | `deploy/` | 离线部署全套（`deploy.sh` + systemd + nginx + 打包脚本），见 `deploy/README.md` |
-| `test/` | 19 套自动化测试 + 线上实例综合测试报告 `test/REPORT_PROD.md` + 联调问题单 `test/ISSUES.md` |
+| `test/` | 多套自动化测试（含上传/安全回归）+ 线上实例综合测试报告 `test/REPORT_PROD.md` + 联调问题单 `test/ISSUES.md` |
 | `tagger_proto.py` `title_proto.py` `tagwords.txt` | 打标 / 取标题的**原型**，方案书要求保留（§14.5） |
 | `verify_extractors.py` `probe_matrix.json` | 抽取链实测脚本与原始探测数据（§6.6 各适配器的证据） |
 
@@ -62,9 +62,13 @@ cd app && uvicorn main:app --reload --port 8000
 
 ```bash
 # 后端（不需要起服务）
-python test/qa_contract.py      # API 契约，111 条
+python test/qa_contract.py      # API 契约，122 条
 python test/qa_format.py        # md 格式与 front-matter，24 条
-python test/qa_routes.py        # 路由注册顺序，16 条（进程内 TestClient）
+python test/qa_routes.py        # 路由注册顺序 + API 索引，18 条（进程内 TestClient）
+python test/qa_upload.py        # 上传/去重/标记/回收站/并发，141 条
+python test/qa_worker.py        # 目录自愈 / 队列 / 失败重试，21 条
+python test/qa_archive.py       # ZIP 安全解析/条目预览/回收站，74 条
+python test/qa_security.py      # CSRF、请求级上限、保留策略、磁盘兜底，64 条
 python test/qa_oserror_unit.py  # 路径异常处理单元
 python test/qa_hidden_audit.py  # 静态审计：CSS display 有没有盖掉 [hidden]
 
@@ -77,7 +81,7 @@ python test/qa_live.py          # 真实 HTTP，45 条
 # 浏览器端到端（需要 playwright + chrome）
 python test/serve_for_browser.py 8766 &
 python test/seed_browser_env.py --reset
-python test/qa_browser.py 8766    # 68 条
+python test/qa_browser.py 8766    # 122 条（含首次点击、状态机、上传 md / zip 主路径）
 
 # BUG-5 竞态专项（⚠️ 依赖 test/_blocks/，别把它当垃圾删了）
 python test/qa_race_extra.py 8766 # 14 条

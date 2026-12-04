@@ -60,12 +60,16 @@ check("GET /api/ 是 JSON", "application/json" in (r.headers.get("content-type")
       r.headers.get("content-type"))
 try:
     body = r.json()
-    check("GET /api/ 列出 10 个接口", len(body.get("api", [])) == 10,
-          len(body.get("api", [])))
+    api = body.get("api", [])
+    check("GET /api/ 至少列出 16 个接口", len(api) >= 16, len(api))
+    check("API 索引包含 POST /api/uploads",
+          "POST /api/uploads" in api, api)
+    check("API 索引包含 GET /api/items/<id>/file",
+          "GET /api/items/<id>/file" in api, api)
 except Exception as e:
     check("GET /api/ 是 JSON", False, "%s: %s" % (type(e).__name__, e))
 
-# 2) 10 个接口都还在
+# 2) 核心接口都还在
 for path, method in [("/api/items", "GET"), ("/api/health", "GET"),
                       ("/api/stats", "GET")]:
     r = client.request(method, path)

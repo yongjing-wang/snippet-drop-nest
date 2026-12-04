@@ -20,8 +20,10 @@ test/.browser_env/
 test/shots/
 # 一次性调试脚本
 test/_*.py
+test/_*.ps1
 test/_*_out.txt
 test/_*.txt
+/_*.txt
 # ⚠️ test/_blocks/ **不是**垃圾 —— qa_race_extra.py 依赖它做 BUG-5 竞态验收，
 #    删了那个脚本会 FileNotFoundError（见 test/ISSUES.md §九 的教训）。
 #    上面几条只匹配 .py / .txt，不会碰到 _blocks/ 下的 .js 片段。

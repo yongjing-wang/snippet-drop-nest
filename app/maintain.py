@@ -42,7 +42,7 @@ def enforce_ring_limit(cfg, dry_run=False):
     只删**已拉走**的；未拉走的条目永不因上限被删。
     顺序按 id 前缀（= 创建时间），删最早创建的。
     """
-    ids, pulled = store.state_of_done(cfg.done_dir)
+    ids, pulled, _uploaded = store.state_of_done(cfg.done_dir)
 
     # 顺手清掉孤儿标记：.pulled 存在但 .md 已经没了（上次删除崩在中间）
     orphans = pulled - set(ids)
@@ -66,6 +66,7 @@ def enforce_ring_limit(cfg, dry_run=False):
                            store.gone_record(id_, fm, reason="ring_limit"))
             store.remove_item(cfg.done_dir, id_, remove_pulled=True,
                               done_dir=cfg.done_dir)
+            store.remove_upload(cfg.uploads_dir, id_)
         removed.append(id_)
     return removed
 
@@ -90,23 +91,55 @@ def enforce_failed_limit(cfg, dry_run=False):
     return removed
 
 
+# ---------------------------------------------------------------- 上传保留上限
+
+
+def enforce_upload_limit(cfg, dry_run=False):
+    """上传条目超过 upload_max_items → 按 id 从旧到新删除。
+
+    与 ring_limit 解耦：ring_limit 只处理 pulled 的 URL 条目；这里只处理
+    带 done/<id>.upload 标记的上传文档。先写 gone 日志，再删 md/原文件/标记。
+    dry_run 只返回将被删除的 id。
+    """
+    ids, _pulled, uploaded = store.state_of_done(cfg.done_dir)
+    ordered = sorted(i for i in ids if i in uploaded)
+    extra = len(ordered) - cfg.upload_max_items
+    if extra <= 0:
+        return []
+    removed = []
+    for id_ in ordered[:extra]:
+        if not dry_run:
+            fm = frontmatter.read_frontmatter(store.md_path(cfg.done_dir, id_))
+            store.log_gone(cfg.gone_dir,
+                           store.gone_record(id_, fm, reason="upload_limit"))
+            store.remove_item(cfg.done_dir, id_)
+            store.remove_upload(cfg.uploads_dir, id_)
+            store.remove_upload_marker(cfg.done_dir, id_)
+            store.remove_archive(cfg.archives_dir, id_)
+        removed.append(id_)
+    return removed
+
+
 # ---------------------------------------------------------------- 磁盘兜底
 
 
 def enforce_disk_limit(cfg, dry_run=False):
     """磁盘水位 > disk_clean_pct → 强制清理（§11.3）。
 
-    先删最旧的**已拉走**条目，不够再删最旧的**未拉走**条目。
-    这是唯一会删未拉走正文的自动机制，只在紧急情况触发。
+    第一轮只删 URL 条目（先已拉走、再未拉走），**跳过上传件**；
+    如果只剩上传件且仍然超阈值，把最旧的上传件移入回收站（不是硬删），
+    以便 30 天内还能恢复。gone 日志带 format/filename/size。
     """
     pct = store.disk_usage_pct(cfg.data_dir)
     if pct < cfg.disk_clean_pct:
-        return {"pct": pct, "removed": []}
+        return {"pct": pct, "removed": [], "trashed_uploads": []}
 
     removed = []
-    ids, pulled = store.state_of_done(cfg.done_dir)
-    old_pulled = sorted(i for i in ids if i in pulled)
-    old_unpulled = sorted(i for i in ids if i not in pulled)
+    trashed_uploads = []
+    ids, pulled, uploaded = store.state_of_done(cfg.done_dir)
+    old_pulled = sorted(i for i in ids if i in pulled and i not in uploaded)
+    old_unpulled = sorted(i for i in ids
+                          if i not in pulled and i not in uploaded)
 
     for id_ in old_pulled:
         if pct < cfg.disk_clean_pct:
@@ -117,6 +150,7 @@ def enforce_disk_limit(cfg, dry_run=False):
                            store.gone_record(id_, fm, reason="disk_cleanup"))
             store.remove_item(cfg.done_dir, id_, remove_pulled=True,
                               done_dir=cfg.done_dir)
+            store.remove_upload(cfg.uploads_dir, id_)
         removed.append(id_)
         pct = store.disk_usage_pct(cfg.data_dir)
 
@@ -129,10 +163,26 @@ def enforce_disk_limit(cfg, dry_run=False):
                            store.gone_record(id_, fm, reason="disk_cleanup"))
             store.remove_item(cfg.done_dir, id_, remove_pulled=True,
                               done_dir=cfg.done_dir)
+            store.remove_upload(cfg.uploads_dir, id_)
         removed.append(id_)
         pct = store.disk_usage_pct(cfg.data_dir)
 
-    return {"pct": pct, "removed": removed}
+    # 只剩上传件：移入回收站，保留可恢复性。与 upload_max_items 不冲突——
+    # 条目已经离开 uploads/，保留策略不会再看到它。
+    for id_ in sorted(i for i in ids if i in uploaded):
+        if pct < cfg.disk_clean_pct:
+            break
+        if not dry_run:
+            fm = frontmatter.read_frontmatter(store.md_path(cfg.done_dir, id_))
+            store.log_gone(cfg.gone_dir,
+                           store.gone_record(id_, fm, reason="disk_cleanup"))
+            store.trash_item(cfg, id_, "done",
+                             store.md_path(cfg.done_dir, id_))
+        trashed_uploads.append(id_)
+        pct = store.disk_usage_pct(cfg.data_dir)
+
+    return {"pct": pct, "removed": removed,
+            "trashed_uploads": trashed_uploads}
 
 
 # ---------------------------------------------------------------- gone 轮转
@@ -165,7 +215,7 @@ def rotate_gone_logs(cfg, dry_run=False):
 def cleanup_temp_files(cfg, older_than=86400):
     """清理残留的 .tmp 文件（超过 1 天的才删，§4.3）。"""
     removed = []
-    for d in (cfg.done_dir, cfg.failed_dir, cfg.queue_dir):
+    for d in (cfg.done_dir, cfg.failed_dir, cfg.queue_dir, cfg.uploads_dir):
         removed += store.cleanup_tmp(d, older_than_seconds=older_than)
     return removed
 
@@ -206,9 +256,18 @@ def run_all(cfg=None, dry_run=False):
         "ring_removed": enforce_ring_limit(cfg, dry_run=dry_run),
         "failed_removed": enforce_failed_limit(cfg, dry_run=dry_run),
         "disk": enforce_disk_limit(cfg, dry_run=dry_run),
+        # 保留策略放在磁盘兜底之后：磁盘已经移入 trash 的条目不再参与计数。
+        "upload_pruned": len(enforce_upload_limit(cfg, dry_run=dry_run)),
         "gone_removed": rotate_gone_logs(cfg, dry_run=dry_run),
         "trash_removed": store.cleanup_trash(cfg, dry_run=dry_run),
         "tmp_removed": cleanup_temp_files(cfg),
+        # 上传接口先写 data/uploads/、再写 done/ + 标记；崩在中间会留下
+        # 没有 md/标记的原始文件。只清 1 天前的，避免误删正在写入的上传。
+        # dry_run 也要报告将删哪些（与其它清理项一致）。
+        "upload_orphans_removed": store.cleanup_orphan_uploads(
+            cfg.uploads_dir, cfg.done_dir, dry_run=dry_run),
+        "archive_orphans_removed": store.cleanup_orphan_archives(
+            cfg.archives_dir, cfg.done_dir, dry_run=dry_run),
         "disk_pct": store.disk_usage_pct(cfg.data_dir),
     }
     days = tls_days_left(cfg.domain)

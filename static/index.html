@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#faf9f7">
-<title>idea · 采集站</title>
-<link rel="stylesheet" href="./app.css?v=23">
+<title>SnippetDropNest</title>
+<link rel="stylesheet" href="./app.css?v=30">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%234f46e5'/><path d='M7 14l3 3 7-7' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
 <body>
@@ -15,6 +15,9 @@
   <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13.5h7L11 22l8.5-11.5h-7L13 2z"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 001 1h12a1 1 0 001-1V8"/><path d="M10 12h4"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0114.8-3.4L23 10M1 14l4.7 4.4A9 9 0 0020.5 15"/></symbol>
   <symbol id="i-tags" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L2 12V2h10l8.6 8.6a2 2 0 010 2.8z"/><circle cx="7" cy="7" r="1.2" fill="currentColor"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></symbol>
@@ -44,26 +47,55 @@
     <header class="brand">
       <div class="brand-logo"><svg><use href="#i-bolt"/></svg></div>
       <div>
-        <div class="brand-name">idea</div>
-        <div class="brand-sub">采集站</div>
+        <div class="brand-name">SnippetDropNest</div>
       </div>
     </header>
 
-    <!-- 提交框 -->
+    <!-- 提交框：链接 / 上传文档 双模式 -->
     <section class="submit-box">
       <div class="submit-head">
-        <svg><use href="#i-link"/></svg>
-        <span class="label">粘贴链接</span>
+        <div class="segmented submit-mode" id="submit-mode">
+          <button class="seg active" type="button" data-mode="link">
+            <svg><use href="#i-link"/></svg>链接
+          </button>
+          <button class="seg" type="button" data-mode="upload">
+            <svg><use href="#i-upload"/></svg>上传文档
+          </button>
+        </div>
       </div>
-      <div class="submit-field">
-        <textarea id="submit-urls"
-                  placeholder="一行一个 URL&#10;https://www.doubao.com/thread/...&#10;https://chat.deepseek.com/share/..."></textarea>
+
+      <div id="pane-link" class="submit-pane">
+        <div class="submit-field">
+          <textarea id="submit-urls"
+                    placeholder="一行一个 URL&#10;https://www.doubao.com/thread/...&#10;https://chat.deepseek.com/share/..."></textarea>
+        </div>
+        <div class="submit-row">
+          <button id="submit-btn" type="button" class="btn btn-primary">
+            <svg><use href="#i-send"/></svg>提交
+          </button>
+          <span id="submit-tip" class="tip"></span>
+        </div>
       </div>
-      <div class="submit-row">
-        <button id="submit-btn" type="button" class="btn btn-primary">
-          <svg><use href="#i-send"/></svg>提交
-        </button>
-        <span id="submit-tip" class="tip"></span>
+
+      <div id="pane-upload" class="submit-pane" hidden>
+        <div id="dropzone" class="dropzone" role="button" tabindex="0"
+             aria-label="选择或拖入 Markdown 文件">
+          <svg class="dz-ico"><use href="#i-upload"/></svg>
+          <div class="dz-title">拖入 Markdown 文件，或点击选择</div>
+          <div class="dz-sub">支持 .md / .markdown / .zip，可多选<br>
+            单文件 10 MiB · 单次最多 20 个 / 合计 40 MiB<br>
+            PDF / rar / 7z / tar 等格式即将支持</div>
+          <input id="file-input" type="file" accept=".md,.markdown,.zip" multiple hidden>
+        </div>
+        <div class="submit-row">
+          <span id="upload-tip" class="tip">上传后会自动存入列表，可直接预览</span>
+        </div>
+      </div>
+
+      <div id="process-status" class="process-status" role="status"
+           aria-live="polite" hidden>
+        <span class="ps-dot" aria-hidden="true"></span>
+        <span id="process-status-text"></span>
       </div>
     </section>
 
@@ -149,12 +181,14 @@
                 <button class="seg" data-mode="source" title="源码模式"><svg><use href="#i-code"/></svg>源码</button>
               </div>
               <button class="vbtn" id="view-copy" title="复制 Markdown 源码"><svg><use href="#i-copy"/></svg></button>
+              <a class="ph-btn" id="view-zip" href="#" download hidden><svg><use href="#i-archive"/></svg>下载整包</a>
               <a class="ph-btn open" id="view-open" href="#" target="_blank" rel="noopener noreferrer"><svg><use href="#i-external"/></svg>原文</a>
               <a class="ph-btn primary" id="view-dl" href="#" download><svg><use href="#i-dl"/></svg>下载</a>
             </div>
             <div class="read-progress"><div id="read-progress"></div></div>
           </div>
           <div class="paper-body">
+            <div class="view-breadcrumb" id="view-breadcrumb" hidden></div>
             <h1 class="view-title" id="view-title"></h1>
             <div class="view-meta" id="view-meta"></div>
             <div class="view-content prose" id="view-content"></div>
@@ -162,6 +196,7 @@
               <div class="pf-divider"></div>
               <div class="pf-actions">
                 <a class="ph-btn open" id="view-open2" href="#" target="_blank" rel="noopener noreferrer"><svg><use href="#i-external"/></svg>打开原文</a>
+                <a class="ph-btn" id="view-zip2" href="#" download hidden><svg><use href="#i-archive"/></svg>下载整个压缩包</a>
                 <a class="ph-btn" id="view-dl2" href="#" download><svg><use href="#i-dl"/></svg>下载 md</a>
                 <button class="ph-btn" id="view-copy2" type="button"><svg><use href="#i-copy"/></svg>复制源码</button>
               </div>
@@ -220,6 +255,6 @@
 <!-- 目录开关：body 直属（视口定位，避免 container-type 改变包含块） -->
 <button id="toc-toggle" class="toc-toggle" title="收起/展开目录" aria-label="收起或展开目录"><svg><use href="#i-chevron-l"/></svg></button>
 
-<script src="./app.js?v=23"></script>
+<script src="./app.js?v=30"></script>
 </body>
 </html>
