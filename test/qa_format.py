@@ -185,6 +185,47 @@ check("state_of_done 分出 pulled/uploaded", ids == ["20261201-143022-a3f9"]
       and pulled == {"20261201-143022-a3f9"} and uploaded == set(),
       "%s %s %s" % (ids, pulled, uploaded))
 
+# ---------- 9) 纯文本录入的落盘格式（和上传件同一口径） ----------
+from app import textingest  # noqa: E402
+
+sedan = textingest.infer_title("# 标题\n\n正文\n")
+check("文本标题推断：H1 去井号", sedan == "标题", sedan)
+text_raw = "第一行标题\n第二行\n"
+tr = textingest.ingest(cfg, text_raw)
+check("文本录入返回 accepted", tr.get("status") == "accepted", tr)
+tid = tr.get("id") or ""
+tpath = store.md_path(cfg.done_dir, tid)
+tfull = open(tpath, encoding="utf-8").read()
+tf = frontmatter.read_frontmatter(tpath)
+txt_first = [l.split(":")[0] for l in tfull.split("\n") if l.strip()]
+txt_first = [k for k in txt_first if k != "---"][:14]
+check("文本 front-matter 字段顺序与上传件一致",
+      txt_first == ["id", "title", "source", "domain", "created", "tags",
+                    "tags_manual", "engine", "words", "sha256", "format",
+                    "origin", "filename", "size"], txt_first)
+check("文本 format=txt / engine=text:plain",
+      tf.get("format") == "txt" and tf.get("engine") == "text:plain", tf)
+check("文本 filename 以 .txt 结尾",
+      (tf.get("filename") or "").endswith(".txt"), tf.get("filename"))
+check("文本 sha256 = 正文哈希（不含 front-matter）",
+      tf.get("sha256") == frontmatter.sha256_of_body(
+          frontmatter.split_frontmatter(tfull)[1]), tf.get("sha256"))
+check("文本正文行尾统一为 \\n",
+      "\r" not in tfull and tfull.endswith(text_raw), repr(tfull[-40:]))
+check("文本条目写了 .upload 标记",
+      os.path.exists(os.path.join(cfg.done_dir, "%s.upload" % tid)), tid)
+check("文本原始文件是 uploads/<id>.txt，字节与提交一致",
+      open(store.upload_path(cfg.uploads_dir, tid, "txt"), "rb").read()
+      == text_raw.encode("utf-8"), tid)
+
+# 分隔线只在整行时可被剥掉："***粗裁*** 之后" 不能被当成分隔线整行吞掉
+hr_title = textingest.infer_title("***粗体*** 开头的段落")
+check("带强调符的行不会被当成分隔线吃掉",
+      hr_title == "粗体 开头的段落", hr_title)
+check("纯分隔线行仍被跳过，标题取下一行",
+      textingest.infer_title("---\n\n***\n\n真正标题\n") == "真正标题",
+      textingest.infer_title("---\n\n***\n\n真正标题\n"))
+
 passed = len([1 for _, ok, _ in R if ok])
 failed = [(n, d) for n, ok, d in R if not ok]
 lines = ["%s  %s%s" % ("OK  " if ok else "FAIL", n, ("" if ok else "   -> " + d))

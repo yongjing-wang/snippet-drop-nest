@@ -11,6 +11,7 @@
 const API = {
   links:    "/api/links",
   uploads:  "/api/uploads",
+  texts:    "/api/texts",
   items:    "/api/items",
   trash:    "/api/trash",
 };
@@ -58,8 +59,10 @@ const state = {
   total: 0,
   offset: 0,
   filter: "",
-  submitMode: "link",       // link | upload
+  submitMode: "link",       // link | upload | text
   uploading: false,
+  // 阅读区当前是不是纯文本条目（决定阅读模式走 textContent 还是 marked）
+  isPlainText: false,
   expandedArchives: new Set(),
   archiveEntries: {},       // id -> {archive, items}
   activeEntryKey: null,     // archiveId:index
@@ -158,6 +161,19 @@ function uploadReason(reason) {
 
 function isUploadItem(it) {
   return !!it && (it.origin === "upload" || it.state === "uploaded");
+}
+
+/* 纯文本录入的条目：和上传件同构（origin=upload），但前端要按纯文本
+ * 区分徽标、标题推断、下载名与「原文外链」。判据是 format="txt" +
+ * engine="text:plain"（老条目没有 engine，不会误判）。 */
+function isTextItem(it) {
+  if (!it) return false;
+  return String(it.format || "").toLowerCase() === "txt"
+    && (it.origin === "upload" || it.state === "uploaded");
+}
+function isTextFm(fm) {
+  return !!fm && String(fm.format || "").toLowerCase() === "txt"
+    && String(fm.engine || "") === "text:plain";
 }
 
 async function api(path, opts = {}) {
@@ -441,21 +457,152 @@ function _failProcess(text, ms) {
   _scheduleProcessClear(typeof ms === "number" ? ms : 4500);
 }
 
-/* ---------- 链接 / 上传文档 双模式 §7.1b ---------- */
+/* ---------- 链接 / 文本 / 上传文档 三模式 ---------- */
 function setSubmitMode(mode) {
   state.submitMode = mode;
   $$("#submit-mode .seg").forEach(b => {
     b.classList.toggle("active", b.dataset.mode === mode);
   });
-  const link = $("#pane-link"), upload = $("#pane-upload");
+  const link = $("#pane-link"), upload = $("#pane-upload"), text = $("#pane-text");
   if (link) link.hidden = mode !== "link";
   if (upload) upload.hidden = mode !== "upload";
+  if (text) text.hidden = mode !== "text";
   if (mode === "link") {
     const ta = $("#submit-urls");
     if (ta) setTimeout(() => ta.focus(), 0);
-  } else {
+  } else if (mode === "upload") {
     const dz = $("#dropzone");
     if (dz) setTimeout(() => dz.focus(), 0);
+  } else {
+    const ta = $("#text-body");
+    if (ta) setTimeout(() => ta.focus(), 0);
+  }
+  // 文本模式：回到这一页时把上次没提交的草稿的标题推断提示同步出来
+  if (mode === "text") updateTextHit();
+}
+
+/* 文本模式标题推断预览：与后端 textingest.infer_title 同口径
+ * （首个非空行 → 去行首结构标记 → 再去**成对**强调符）。
+ * 不成对的 * 保留（*args / a*b 是正常正文）。
+ * 只用于给用户吃个定心丸，真正的标题以后端返回的 accepted.title 为准。 */
+function inferTextTitle(body) {
+  const rePrefix = /^(?:#{1,6}\s+|>\s*|[ \t]*[-*+]\s+(?:\[[ xX]\]\s+)?|(?:\d+[.)])\s+|[=\-*_]{3,}\s*$)/;
+  const lines = String(body || "").replace(/\r\n?/g, "\n").split("\n");
+  for (const line of lines) {
+    let s = line.trim().replace(rePrefix, "");
+    // 成对强调符去掉（与后端 _INLINE_PAIRS 一一对应）；不成对的保留
+    s = s.replace(/\*\*(?=\S)((?:[^*\n])+?)(?<=\S)\*\*/g, "$1")
+         .replace(/__(?=\S)((?:[^_\n])+?)(?<=\S)__/g, "$1")
+         .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+         .replace(/`([^`\n]+)`/g, "$1")
+         .replace(/(?<!\S)\*([\w\u4e00-\u9fff]+?)\*(?!\w)/g, "$1");
+    s = s.trim();
+    if (s) return s.slice(0, 300);
+  }
+  return "";
+}
+
+function updateTextHit() {
+  const box = $(".text-hit");
+  const ta = $("#text-body");
+  const titleInput = $("#text-title");
+  if (!box || !ta) return;
+  const typed = (titleInput && titleInput.value || "").trim();
+  const hasBody = !!(ta.value || "").trim();
+  if (typed) {
+    box.classList.remove("on");
+    box.innerHTML = "";
+    return;
+  }
+  if (!hasBody) {
+    box.classList.add("on");
+    box.innerHTML = `<span class="th-label">正文为空</span>
+      <span class="th-value">粘贴文本，或切换到「链接 / 上传」</span>`;
+    return;
+  }
+  const guess = inferTextTitle(ta.value);
+  box.classList.add("on");
+  box.innerHTML = `<span class="th-label" title="正文按纯文本保存，标题取正文首行">自动标题</span>
+    <span class="th-value">${esc(guess || "（未填标题，按时间生成）")}</span>`;
+}
+
+/* ---------- 纯文本录入 §7.1c ----------
+ * 与上传 md 同一条链路：POST /api/texts → done 条目 → 共享状态机
+ * 「已提交 N · 解析中… → 解析完成 → 淡出」+ 列表刷新。
+ * 正文按纯文本处理：后端只做文本清洗与落盘，HTML/脚本一律当字符存。 */
+async function submitText() {
+  const ta = $("#text-body");
+  const titleInput = $("#text-title");
+  const btn = $("#text-submit");
+  if (!ta || !btn) return;
+  const text = ta.value;
+  const title = (titleInput && titleInput.value || "").trim();
+
+  if (!text.trim()) {
+    ta.focus();
+    const field = $(".text-body-field");
+    if (field) field.classList.add("invalid");
+    updateTextHit();
+    _failProcess("正文不能为空", 2500);
+    return;
+  }
+  const field = $(".text-body-field");
+  if (field) field.classList.remove("invalid");
+  updateTextHit();
+
+  btn.disabled = true;
+  _startProcess("提交中…");
+  try {
+    const r = await api(API.texts, {
+      method: "POST",
+      body: JSON.stringify({ title, text }),
+    });
+    const accRows = r.accepted || [];
+    const acc = accRows.length;
+    const dup = (r.duplicated || []).length;
+    const rej = (r.rejected || []).length;
+    const ids = accRows.map(x => x && x.id).filter(Boolean);
+    _addProcessIds(ids, "upload", acc, rej, dup);
+
+    // 提交成功才清空草稿；失败保留，别丢用户输入的正文。
+    ta.value = "";
+    if (titleInput) titleInput.value = "";
+    updateTextHit();
+
+    // 文本条目就是普通 done 条目（待拉取）：当前筛选会藏起来就切到「待拉取」。
+    if (acc && state.filter && state.filter !== "done") {
+      setFilter("done");
+    } else {
+      loadList();
+    }
+
+    if (acc && ids.length) {
+      _ensureProcessPolling();
+    } else if (acc) {
+      _showProcess(_processCounts() + " · 解析完成", "ok");
+      _scheduleProcessClear(2000);
+    } else if (dup) {
+      // 重复：沿用状态机——**不能**走 _failProcess，那会把上一轮还在等待的
+      // pending 一起清掉（用户先录入一条、再贴一段重复内容，第一条就永远
+      // 停在「解析中」）。这里只把计数并进 PROCESS，让上一轮照常收尾。
+      if (PROCESS.pending.size) {
+        PROCESS.phase = "pending";
+        _showProcess(_pendingText() + `（其中 ${dup} 条内容已存在）`, "pending");
+        _ensureProcessPolling();
+      } else {
+        _showProcess(`提交完成：内容已存在（重复 ${dup}）`, "ok");
+        _scheduleProcessClear(3000);
+      }
+    } else if (rej) {
+      _failProcess(`提交完成：${rej} 条没有入库`, 4500);
+    } else {
+      _showProcess("提交完成：没有新增内容", "ok");
+      _scheduleProcessClear(2500);
+    }
+  } catch (e) {
+    _failProcess("提交失败：" + e.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -691,6 +838,7 @@ function renderItem(it) {
   const isPulled = it.state === "pulled";
   const isFailed = it.state === "failed";
   const isUpload = isUploadItem(it);
+  const isText = isTextItem(it);
   const isZip = isUpload && String(it.format || "").toLowerCase() === "zip";
   const fmt = fmtLabel(it.format);
   const expanded = state.expandedArchives.has(it.id);
@@ -731,7 +879,13 @@ function renderItem(it) {
 
   const words = it.words ? `${it.words} 字` : "";
   // 上传文档来源行显示文件名 + 格式徽标；URL 条目保持「域名 · 时间」。
-  const sourceLine = isUpload
+  const sourceLine = isText
+    // 文本条目：徽标用中性色区分于 md/zip，来源写"纯文本录入"
+    ? `<span class="item-domain" title="${esc(it.filename || "纯文本")}">
+         <span class="fmt-badge txt">文本</span>纯文本录入
+         <span class="dot"></span>${fmtTime(it.created)}
+       </span>`
+    : isUpload
     ? `<span class="item-domain" title="${esc(it.filename || "原文件")}">
          <span class="fmt-badge">${esc(fmt)}</span>${esc(truncate(it.filename || "原文件", 34))}
          ${isZip ? `<span class="archive-count">${it.entries || 0} 个文件</span>` : ""}
@@ -759,7 +913,7 @@ function renderItem(it) {
       ${state.batchMode ? `<span class="item-check"><input type="checkbox" ${state.selected.has(it.id) ? "checked" : ""} aria-label="选择这条"></span>` : ""}
       ${zipToggle}
       ${isUpload
-        ? `<div class="site-avatar file${isZip ? " zip" : ""}" style="--h:${hueOf(it.filename || it.title)}" title="${esc(fmt)} 文件">${isZip ? '<svg class="zip-avatar"><use href="#i-archive"/></svg>' : esc(fmt)}</div>`
+        ? `<div class="site-avatar file${isZip ? " zip" : ""}${isText ? " txt" : ""}" style="--h:${hueOf(it.filename || it.title)}" title="${esc(isText ? "纯文本" : fmt + " 文件")}">${isZip ? '<svg class="zip-avatar"><use href="#i-archive"/></svg>' : (isText ? "TXT" : esc(fmt))}</div>`
         : `<div class="site-avatar" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>`}
       <div class="item-body">
         <div class="item-title-row">
@@ -976,6 +1130,9 @@ function renderArchiveUnsupported(id, entry, zipName, archiveMeta) {
   if (inner) inner.classList.remove("has-toc");
   const tocList = $("#toc-list");
   if (tocList) tocList.innerHTML = "";
+  // 二进制预览没有正文/源码，必须把"纯文本条目"标记一起清掉：
+  // 否则用户先看文本条目、再看 PDF/图片，再点「阅读」会把 iframe 换成空的 pre。
+  state.isPlainText = false;
   state.currentBody = "";
   state.currentMd = "";
   state.viewMode = "read";
@@ -995,7 +1152,12 @@ function setBreadcrumb(parts) {
 }
 
 /* ---------- 正文 §7.3 + §9.4 ---------- */
+// 阅读区请求序号：与 loadList 的 loadSeq 同思路——用户快速连点 A、B 时，
+// 只允许"最后一次点击"的响应落地，避免后到的旧正文盖掉新条目。
+let viewSeq = 0;
+
 async function openItem(id, el) {
+  const mySeq = ++viewSeq;
   if (state.activeEl) state.activeEl.classList.remove("active");
   if (el) el.classList.add("active");
   state.activeId = id;
@@ -1012,8 +1174,11 @@ async function openItem(id, el) {
   const it = state.items.find(x => x.id === id);
   // 二进制预览分支：format != md 的上传文档直接用 /file 塞进 iframe。
   // 现在后端只收 md，但 PDF/图片以后放开扩展名即可走这里，前端不用改。
+  // ⚠️ 纯文本录入（format=txt）**必须排除**：它要走下面的 marked 预览，
+  //    不能掉进 iframe（/file 对 txt 强制 attachment，iframe 里会白屏）。
   const itemFmt = String((it && it.format) || "md").toLowerCase();
-  if (isUploadItem(it) && itemFmt !== "md" && itemFmt !== "zip") {
+  if (isUploadItem(it) && itemFmt !== "md" && itemFmt !== "zip"
+      && !isTextItem(it)) {
     renderFilePreview(id, it);
     return;
   }
@@ -1022,7 +1187,17 @@ async function openItem(id, el) {
     const md = await api(`${API.items}/${encodeURIComponent(id)}`, {
       headers: { "Accept": "text/markdown" },
     });
-    if (it && String(it.format || "").toLowerCase() === "zip") {
+    if (mySeq !== viewSeq) return;   // 已经点了别的条目，这次结果作废
+    const plainText = !!it && isTextItem(it);
+    if (plainText) {
+      // 纯文本录入：整段正文当字面量显示，连内联 HTML 也不解析。
+      // why：正文是用户原样粘贴的，里面完全可能带 <b>/<img onerror>/<script>；
+      // 走 marked 的话这些"长得像标签"的内容会被当内联 HTML 解析（DOMPurify
+      // 还会放行 <b>/<img> 这类白名单标签，img 会真的发请求）。
+      // 文本条目的语义就是"纯文本"，这里给它一条和 md 不同的硬保证：
+      // 正文只渲染字面量，一个元素标签都不生成。
+      renderPlainText(id, md, it);
+    } else if (it && String(it.format || "").toLowerCase() === "zip") {
       renderMarkdown(id, md, {
         zip: it,
         breadcrumb: [it.filename || it.title, `${it.entries || 0} 个文件`],
@@ -1031,9 +1206,70 @@ async function openItem(id, el) {
       renderMarkdown(id, md);
     }
   } catch (e) {
+    if (mySeq !== viewSeq) return;
     $("#view-content").innerHTML =
       `<p style="color:var(--danger)">正文加载失败：${esc(e.message)}</p>`;
   }
+}
+
+/* 纯文本条目的渲染：正文只以 textContent 形式进 DOM（不经过 marked）。
+ * 阅读区 = 保留换行的等宽段落；源码 = 原始正文（无行号前缀），
+ * 所以「源码 / 阅读」切换与复制源码对文本条目同样可用。 */
+function renderPlainText(id, mdText, it) {
+  const { fm, body } = splitFrontmatter(mdText);
+  const title = fm.title || (it && it.title) || "(无标题)";
+  const created = fmtTimeFull(fm.created);
+  const words = fm.words ? `${fm.words} 字` : "";
+  const rtime = fm.words ? ` · 约 ${Math.max(1, Math.round(fm.words / 300))} 分钟` : "";
+  const filename = fm.filename || `${id}.txt`;
+  const size = fmtSize(fm.size);
+
+  $("#view-src-text").textContent = `TXT · ${filename} · ${created}`;
+  const av = $("#view-avatar");
+  if (av) {
+    av.textContent = "TXT";
+    av.style.setProperty("--h", hueOf(filename || title));
+    av.classList.add("file", "txt");
+  }
+  $("#view-title").textContent = title;
+  setBreadcrumb([]);
+  $("#view-meta").innerHTML =
+    `<span class="fmt-badge txt">文本</span>`
+    + ` <span class="meta-words">${esc(words)}${size ? " · " + esc(size) : ""}${esc(rtime)}</span>`
+    + ` <span style="color:var(--text-tertiary)">· 纯文本录入</span>`;
+
+  const dl = $("#view-dl");
+  const dl2 = $("#view-dl2");
+  const fileUrl = `${API.items}/${encodeURIComponent(id)}/file`;
+  const txtName = filename;
+  dl.href = `${fileUrl}?dl=1`;
+  dl.setAttribute("download", txtName);
+  dl.title = "下载纯文本";
+  dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载';
+  if (dl2) {
+    dl2.hidden = false;
+    dl2.href = `${API.items}/${encodeURIComponent(id)}?dl=1`;
+    dl2.setAttribute("download", `${id}.md`);
+    dl2.innerHTML = '<svg><use href="#i-dl"/></svg>下载 md';
+  }
+  $("#view-zip").hidden = true;
+  const zip2 = $("#view-zip2");
+  if (zip2) zip2.hidden = true;
+  $("#view-open").hidden = true;
+  const open2 = $("#view-open2");
+  if (open2) open2.hidden = true;
+
+  const modeBox = $("#viewmode");
+  if (modeBox) modeBox.hidden = false;
+  const copyBtn = $("#view-copy");
+  if (copyBtn) copyBtn.hidden = false;
+  const copyBtn2 = $("#view-copy2");
+  if (copyBtn2) copyBtn2.hidden = false;
+
+  state.currentBody = body;
+  state.currentMd = mdText;
+  state.isPlainText = true;
+  setViewMode("read");
 }
 
 function renderMarkdown(id, mdText, ctx) {
@@ -1051,11 +1287,14 @@ function renderMarkdown(id, mdText, ctx) {
   const words = fm.words ? `${fm.words} 字` : "";
   const rtime = fm.words ? ` · 约 ${Math.max(1, Math.round(fm.words / 300))} 分钟` : "";
   const engine = fm.engine || "";
-  const isUpload = fm.origin === "upload" || isArchiveEntry || isZip;
+  const isText = isTextFm(fm);
+  const isUpload = fm.origin === "upload" || isArchiveEntry || isZip || isText;
   const fmt = isArchiveEntry ? "MD" : fmtLabel(fm.format);
   const filename = ctx.filename || fm.filename || "";
   const size = fmtSize(isArchiveEntry ? ctx.size : fm.size);
-  const engineLabel = engine.startsWith("fetch:")
+  const engineLabel = isText
+    ? `<span style="color:var(--text-tertiary)">· 纯文本录入</span>`
+    : engine.startsWith("fetch:")
     ? `<span style="color:var(--text-tertiary)">· ${esc(engine.slice(6))} 抓取</span>`
     : engine.startsWith("upload:")
       ? `<span style="color:var(--text-tertiary)">· 本地上传</span>` : "";
@@ -1069,14 +1308,17 @@ function renderMarkdown(id, mdText, ctx) {
         : `${domain} · ${created}`;
   const av = $("#view-avatar");
   if (av) {
-    av.textContent = isUpload ? fmt : initialOf(domain);
+    av.textContent = isText ? "TXT" : (isUpload ? fmt : initialOf(domain));
     av.style.setProperty("--h",
       hueOf(isUpload ? (filename || title) : domain));
     av.classList.toggle("file", isUpload);
+    av.classList.toggle("txt", isText);
   }
   $("#view-title").textContent = title;
   setBreadcrumb(ctx.breadcrumb || (isZip ? [filename, `${fm.entries || 0} 个文件`] : []));
-  const fmtChip = isUpload ? `<span class="fmt-badge">${esc(fmt)}</span>` : "";
+  const fmtChip = isText
+    ? '<span class="fmt-badge txt">文本</span>'
+    : (isUpload ? `<span class="fmt-badge">${esc(fmt)}</span>` : "");
   const sizeText = isUpload && size ? ` · ${esc(size)}` : "";
   const entryText = isZip && !isArchiveEntry && fm.entries
     ? ` · ${fm.entries} 个文件` : "";
@@ -1112,6 +1354,23 @@ function renderMarkdown(id, mdText, ctx) {
     dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载整个压缩包';
     // 顶层索引只保留顶部这一个“下载整个压缩包”，页尾不再重复。
     if (dl2) dl2.hidden = true;
+    zipBtn.hidden = true;
+    if (zipBtn2) zipBtn2.hidden = true;
+  } else if (isText) {
+    // 文本条目：下载原始 .txt（与采集端同构的 uploads/<id>.txt），
+    // 同时在页尾保留「下载 md」—— 正文索引/同步脚本要的是 done md。
+    const fileUrl = `${API.items}/${encodeURIComponent(id)}/file`;
+    const txtName = filename || `${id}.txt`;
+    dl.href = `${fileUrl}?dl=1`;
+    dl.setAttribute("download", txtName);
+    dl.title = "下载纯文本";
+    dl.innerHTML = '<svg><use href="#i-dl"/></svg>下载';
+    if (dl2) {
+      const mdUrl = `${API.items}/${encodeURIComponent(id)}?dl=1`;
+      dl2.href = mdUrl;
+      dl2.setAttribute("download", `${id}.md`);
+      dl2.innerHTML = '<svg><use href="#i-dl"/></svg>下载 md';
+    }
     zipBtn.hidden = true;
     if (zipBtn2) zipBtn2.hidden = true;
   } else if (isUpload) {
@@ -1162,6 +1421,7 @@ function renderMarkdown(id, mdText, ctx) {
   if (copyBtn2) copyBtn2.hidden = false;
 
   // 记住当前正文，供「阅读 / 源码」切换
+  state.isPlainText = false;
   state.currentBody = body;
   state.currentMd = mdText;
   setViewMode("read");
@@ -1226,6 +1486,8 @@ function renderFilePreview(id, it) {
   const tocList = $("#toc-list");
   if (tocList) tocList.innerHTML = "";
 
+  // 同 renderArchiveUnsupported：清掉纯文本标记，避免切「阅读」时把 iframe 换成空 pre
+  state.isPlainText = false;
   state.currentBody = "";
   state.currentMd = "";
   state.viewMode = "read";
@@ -1241,8 +1503,19 @@ function setViewMode(mode) {
   const inner = $(".viewer-inner");
   if (mode === "source") {
     c.className = "view-content md-source-wrap";
-    c.innerHTML = `<pre class="md-source"><code>${esc(state.currentBody || "")}</code></pre>`;
+    // 文本条目的源码也是"纯文本"，用纸张底色（.txt-src），不要深色代码块
+    c.innerHTML = `<pre class="md-source${state.isPlainText ? " txt-src" : ""}"><code>${esc(state.currentBody || "")}</code></pre>`;
     if (inner) inner.classList.remove("has-toc");   // 源码模式无目录
+  } else if (state.isPlainText) {
+    // 纯文本条目：整段正文以 textContent 进 DOM —— 不经过 marked，
+    // 连内联 HTML（<b>/<img onerror>…）都只显示成字面量。
+    c.className = "view-content plain-text";
+    const pre = document.createElement("pre");
+    pre.className = "plain-body";
+    pre.textContent = state.currentBody || "";
+    c.innerHTML = "";
+    c.appendChild(pre);
+    if (inner) inner.classList.remove("has-toc");
   } else {
     c.className = "view-content prose";
     let html;
@@ -1678,16 +1951,19 @@ function renderTrash(items) {
   $("#trash-batch").hidden = false;
   box.innerHTML = items.map(it => {
     const up = isUploadItem(it);
+    const txt = isTextItem(it);
     const fmt = fmtLabel(it.format);
     return `
     <div class="trash-item${state.trashSelected.has(it.id) ? " selected" : ""}" data-id="${esc(it.id)}">
       <input type="checkbox" class="trash-check" aria-label="选择这条" ${state.trashSelected.has(it.id) ? "checked" : ""}>
       ${up
-        ? `<div class="site-avatar sm file" style="--h:${hueOf(it.filename || it.title)}">${esc(fmt)}</div>`
+        ? `<div class="site-avatar sm file${txt ? " txt" : ""}" style="--h:${hueOf(it.filename || it.title)}">${txt ? "TXT" : esc(fmt)}</div>`
         : `<div class="site-avatar sm" style="--h:${hueOf(it.domain)}">${esc(initialOf(it.domain))}</div>`}
       <div class="trash-body">
         <div class="trash-title" title="${esc(it.title || "")}">${esc(truncate(it.title || "(无标题)", 72))}</div>
-        <div class="trash-meta">${up
+        <div class="trash-meta">${txt
+          ? `<span class="fmt-badge txt">文本</span> 纯文本`
+          : up
           ? `<span class="fmt-badge">${esc(fmt)}</span> ${esc(it.filename || "原文件")}`
           : esc(it.domain || "未知来源")} · 删除于 ${fmtTimeFull(it.trashed_at)} · 剩余 ${it.days_left} 天</div>
       </div>
@@ -1970,7 +2246,7 @@ function setFilter(stateValue) {
 
 /* ---------- 事件绑定 ---------- */
 function bind() {
-  // 提交模式：链接 / 上传文档
+  // 提交模式：链接 / 上传 / 文本
   $$("#submit-mode .seg").forEach(btn => {
     btn.addEventListener("click", () => setSubmitMode(btn.dataset.mode));
   });
@@ -1979,6 +2255,35 @@ function bind() {
   $("#submit-urls").addEventListener("keydown", e => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submitLinks();
   });
+
+  // 纯文本录入：提交 + 草稿标题推断 + 清掉空正文红框
+  const textBtn = $("#text-submit");
+  if (textBtn) textBtn.addEventListener("click", submitText);
+  const textBody = $("#text-body");
+  if (textBody) {
+    textBody.addEventListener("input", () => {
+      updateTextHit();
+      const field = $(".text-body-field");
+      if (field && textBody.value.trim()) field.classList.remove("invalid");
+    });
+    textBody.addEventListener("keydown", e => {
+      // Ctrl/⌘+Enter 提交；单独 Enter 正常换行（文本录入要能写多段）
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        submitText();
+      }
+    });
+  }
+  const textTitle = $("#text-title");
+  if (textTitle) {
+    textTitle.addEventListener("input", updateTextHit);
+    textTitle.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (textBody) textBody.focus();
+      }
+    });
+  }
 
   // 上传：点击选择 + 拖拽多文件
   const dz = $("#dropzone");

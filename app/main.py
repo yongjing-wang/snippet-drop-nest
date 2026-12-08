@@ -86,21 +86,33 @@ async def _csrf_guard(request: Request, call_next):
 
 @app.middleware("http")
 async def _reject_oversized_upload(request: Request, call_next):
-    """上传请求体早拒：别等 Starlette 把 multipart spool 完。
+    """写请求体早拒：别等 Starlette 把 multipart / JSON 体读完。
 
-    只看 Content-Length，超过 upload_max_total_bytes + 1 MiB 容差直接 413。
-    没有 Content-Length（chunked/TestClient）时交给路由层逐文件校验。
+    上传（/api/uploads）看 upload_max_total_bytes + 1 MiB 容差；
+    纯文本录入（/api/texts）看 upload_max_bytes（正文单条上限）+ 1 MiB 容差
+    （1 MiB 留给 JSON 转义和中文字符膨胀）。没有 Content-Length（chunked /
+    TestClient）时交给路由层逐项校验。
     """
-    if request.method == "POST" and request.url.path == "/api/uploads":
-        raw = request.headers.get("content-length")
-        if raw:
-            try:
-                length = int(raw)
-            except ValueError:
-                length = 0
-            if length > cfg.upload_max_total_bytes + 1024 * 1024:
-                return JSONResponse({"detail": "上传请求体超过上限"},
-                                    status_code=413)
+    if request.method == "POST":
+        path = request.url.path
+        limit = 0
+        if path == "/api/uploads":
+            limit = cfg.upload_max_total_bytes + 1024 * 1024
+        elif path == "/api/texts":
+            limit = cfg.upload_max_bytes + 1024 * 1024
+        if limit:
+            raw = request.headers.get("content-length")
+            if raw:
+                try:
+                    length = int(raw)
+                except ValueError:
+                    length = 0
+                # 负数长度不是合法请求，直接当作 0 交路由层处理
+                if length < 0:
+                    length = 0
+                if length > limit:
+                    return JSONResponse({"detail": "请求体超过上限"},
+                                        status_code=413)
     return await call_next(request)
 
 

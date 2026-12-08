@@ -4,6 +4,7 @@
 契约（前端 static/app.js 依赖这些，缺一个页面就崩）：
     POST   /api/links            {urls:[...]} → {accepted, duplicated, rejected}
     POST   /api/uploads          multipart files[] → {accepted, duplicated, rejected}
+    POST   /api/texts            {title, text} → {accepted:[{id,...}], duplicated, rejected}
     GET    /api/items?state=&limit=&offset= → {items, total, limit, offset}
     GET    /api/items/<id>       → 完整 md 文本（?dl=1 加下载头）
     GET    /api/items/<id>/file  → 上传的原始文件（?dl=1 下载；PDF 预览预留）
@@ -32,7 +33,14 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import archive, frontmatter, store
+try:  # pydantic v2（生产 requirements 用的就是 2.x）
+    from pydantic import field_validator
+    _validator_v1 = None
+except ImportError:  # pragma: no cover - pydantic v1 兜底
+    field_validator = None
+    from pydantic import validator as _validator_v1
+
+from . import archive, frontmatter, store, textingest
 from .config import get_config
 
 router = APIRouter()
@@ -87,6 +95,31 @@ class TagsBody(BaseModel):
 
 class TitleBody(BaseModel):
     title: str = ""
+
+
+class TextBody(BaseModel):
+    """纯文本录入（POST /api/texts）。标题可空，正文必填。
+
+    字段带默认空串：请求体里缺 title / text 都不算 422，统一走
+    textingest 的判空（空正文 → 400 empty），前端只需要处理一种错误形状。
+    显式传 null 也一样按空串处理 —— 否则 pydantic 会回 422，
+    前端拿到的是数组形状的 detail，提示词直接变成 "[object Object]"。
+    非字符串（数字等）由 pydantic 自己强转或回 422，这里不额外放宽。
+    """
+
+    title: str = ""
+    text: str = ""
+
+    if field_validator is not None:   # pydantic v2
+        @field_validator("title", "text", mode="before")
+        @classmethod
+        def _null_as_empty(cls, v):
+            return "" if v is None else v
+
+    else:   # pragma: no cover - pydantic v1
+        @_validator_v1("title", "text", pre=True, allow_reuse=True)
+        def _null_as_empty(cls, v):
+            return "" if v is None else v
 
 
 # ---------------------------------------------------------------- 工具
@@ -333,32 +366,33 @@ def upload_documents(files: list[UploadFile] = File(default=[])):
             # 逐文件 I/O 隔离：raw → (zip) 解压产物/manifest → md → 标记。
             # 任一步失败只回滚本文件，同批其他文件照常入库。
             raw_path = store.upload_path(cfg.uploads_dir, id_, ext)
+            files_dir = store.archive_files_dir(cfg.archives_dir, id_)
             try:
-                store.write_atomic(raw_path, data)
+                _store_upload(cfg, id_, data, ext, meta, body)
                 if fmt == "zip":
-                    files_dir = store.archive_files_dir(cfg.archives_dir, id_)
                     archive.extract(data, plan, files_dir, cfg)
                     store.write_atomic(
                         store.archive_manifest_path(cfg.archives_dir, id_),
                         json.dumps(
                             archive.manifest(id_, filename, len(data), sha, plan),
                             ensure_ascii=False, indent=2))
-                store.write_atomic(store.md_path(cfg.done_dir, id_),
-                                   frontmatter.compose(meta, body))
-                store.touch_uploaded(cfg.done_dir, id_)
             except archive.ArchiveError as e:
                 store.remove_upload(cfg.uploads_dir, id_)
                 store.remove_archive(cfg.archives_dir, id_)
                 store.remove_upload_marker(cfg.done_dir, id_)
                 store._remove_file(store.md_path(cfg.done_dir, id_))
+                _cleanup_tmp(cfg, id_, ext)
                 rejected.append({"index": idx, "filename": filename,
                                  "reason": e.reason})
                 continue
             except OSError:
+                # _store_upload 已经回滚过 raw/md/标记；这里再兜一次 archive
+                # 和 .tmp 残留（解压产物本身就可能是半成品）。
                 store.remove_upload(cfg.uploads_dir, id_)
                 store.remove_archive(cfg.archives_dir, id_)
                 store.remove_upload_marker(cfg.done_dir, id_)
                 store._remove_file(store.md_path(cfg.done_dir, id_))
+                _cleanup_tmp(cfg, id_, ext)
                 rejected.append({"index": idx, "filename": filename,
                                  "reason": "io_error"})
                 continue
@@ -374,6 +408,101 @@ def upload_documents(files: list[UploadFile] = File(default=[])):
             })
 
     return {"accepted": accepted, "duplicated": duplicated, "rejected": rejected}
+
+
+# ---------------------------------------------------------------- 7.1c 纯文本录入
+
+
+def _store_upload(cfg, id_, data, ext, meta, body):
+    """写一条上传件/文本件：raw → done md → .upload 标记；任一步失败**全回滚**。
+
+    ⚠️ 顺序不能换：raw 先落盘（列表/清理只认 done md，此时还看不见这一条），
+    再写 md，最后打标记。崩在中间只会留下可被 cleanup_orphan_uploads 收走的
+    raw，不会出现「有 md 没原始文件」的永久残缺条目。
+
+    回滚时把 .tmp 残留一起清掉 —— write_atomic 在 fsync / replace 失败时
+    会把 <dir>/.<name>.tmp 留在原地，不清就是新的孤儿。
+    """
+    raw_path = store.upload_path(cfg.uploads_dir, id_, ext)
+    md_path = store.md_path(cfg.done_dir, id_)
+    try:
+        store.write_atomic(raw_path, data)
+        store.write_atomic(md_path, frontmatter.compose(meta, body))
+        store.touch_uploaded(cfg.done_dir, id_)
+    except OSError:
+        store.remove_upload(cfg.uploads_dir, id_)
+        store.remove_upload_marker(cfg.done_dir, id_)
+        store._remove_file(md_path)
+        _cleanup_tmp(cfg, id_, ext)
+        raise
+
+
+def _cleanup_tmp(cfg, id_, ext):
+    """删掉 write_atomic 可能留在 uploads/ 与 done/ 的 .tmp 残留（幂等）。"""
+    names = (
+        (cfg.done_dir, ".%s.md.tmp" % id_),
+        (cfg.uploads_dir, ".%s.%s.tmp" % (id_, ext.lstrip("."))),
+    )
+    for directory, name in names:
+        store._remove_file(os.path.join(directory, name))
+    # zip 的 manifest 由 archive.extract 写在 archives/<id>/ 里，它的 .tmp
+    # 名字是 .manifest.json.tmp；整目录由 cleanup_orphan_archives 兜底清理。
+    store._remove_tree(store.archive_dir(cfg.archives_dir, id_))
+
+
+@router.post("/api/texts")
+def submit_text(body: TextBody):
+    """纯文本直接录入（第三种录入方式，与链接/上传并列）。
+
+    走和上传 md 完全相同的落盘路径：raw 写到 data/uploads/<id>.txt、
+    处理稿写到 data/done/<id>.md、状态标记 done/<id>.upload，因此列表
+    （待拉取 → 已拉取）、预览、回收站、保留策略、孤儿清理全部自动复用。
+
+    请求：{ "title": "可选标题", "text": "必填正文" }
+    响应（与上传接口 accepted/duplicated 同构）：
+        accepted:  [{index, id, title, filename, format:"txt", size, origin}]
+        duplicated:[{index, id, filename}]   正文 sha256 已存在
+        rejected:  [{index, filename, reason}]  恒为空（单个文本没有"逐项失败"）
+
+    400：空文本 reason=empty / 不是文本 reason=not_text / 标题超过 300 字
+    413：正文超过 upload_max_bytes（与上传单文件上限同一个配置项）
+    500：写盘失败（已回滚，没有半截文件）
+    """
+    cfg = _cfg()
+    title = (body.title or "").strip()
+    if len(title) > textingest.TITLE_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail="标题最多 %d 字" % textingest.TITLE_MAX)
+    # 字数上限挡不住 300 个 emoji（1.2 KB）：标题在 done md 里出现两次
+    # （title / filename），这里再加一道字节上限，避免"单条上限"对标题失效。
+    if len(title.encode("utf-8")) > textingest.TITLE_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="标题过长")
+
+    try:
+        result = textingest.ingest(cfg, body.text or "", title)
+    except textingest.TextError as e:
+        if e.code == "too_large":
+            raise HTTPException(
+                status_code=413,
+                detail="正文超过上限 %d 字节" % cfg.upload_max_bytes)
+        if e.code == "empty":
+            raise HTTPException(status_code=400, detail="正文不能为空")
+        if e.code == "not_text":
+            raise HTTPException(status_code=400, detail="正文不是有效文本")
+        raise HTTPException(status_code=500, detail="写入失败，请重试")
+    except OSError:
+        raise HTTPException(status_code=500, detail="写入失败，请重试")
+
+    if result["status"] == "duplicated":
+        # duplicated 的字段形状与上传接口一致：{index, id, filename}
+        return {"accepted": [], "duplicated": [result], "rejected": []}
+    if result["status"] == "accepted":
+        acc = dict(result)
+        acc.pop("status", None)
+        return {"accepted": [acc], "duplicated": [], "rejected": []}
+    # 走到这里说明 textingest 返回了未知状态（代码缺陷，不是用户输入问题）
+    raise HTTPException(status_code=500, detail="写入失败，请重试")
 
 
 def _safe_filename(name):
@@ -559,12 +688,19 @@ def _item_json(cfg, id_, state_):
     # 上传文档的 format/origin/filename/size 来自 front-matter；
     # 老条目（URL 抓取）没有这几个字段，按契约给默认值，前端不用判空。
     # 列表页只 find_upload 一次，format/filename/size 复用同一个路径。
-    is_upload = fm.get("origin") == "upload"
+    # 纯文本录入（engine=text:plain）与上传件同构：origin=upload、有 .upload
+    # 标记，但**不依赖原始文件一定还在**——原文件被删后 format 仍从
+    # front-matter 读，不会退化成 "md"（否则前端会把它当成 md 上传件）。
+    is_upload = (fm.get("origin") == "upload"
+                 or fm.get("engine") == textingest.TEXT_ENGINE)
     fmt = fm.get("format") or ""
     filename = fm.get("filename") or ""
     size = 0
     if is_upload:
         raw = store.find_upload(cfg.uploads_dir, id_)
+        # 原文件被删/还没写出来的老文本件：format 从 engine 反推，别退化成 md
+        if not fmt and fm.get("engine") == textingest.TEXT_ENGINE:
+            fmt = textingest.TEXT_FORMAT
         if not fmt:
             fmt = os.path.splitext(raw)[1].lstrip(".").lower() if raw else "md"
         if not filename:
@@ -725,6 +861,9 @@ def get_item_file(id: str, dl: int = Query(default=0),
     #   1) routes._ALLOWED_UPLOAD_EXTS 加 ".pdf": "pdf"；
     #   2) 前端 accept / 上传提示 / iframe 分支（已预留）；
     #   3) nginx 文件端点已设 X-Frame-Options SAMEORIGIN，不用再改。
+    # ⚠️ 纯文本录入的 format="txt" **故意不在** _INLINE_FORMATS 里：
+    #    文本条目优先用 done md 预览（/api/items/<id>），原始 .txt 只在
+    #    下载时给人，不让浏览器按 text/plain 内联打开。
     headers = {}
     if dl or fmt not in _INLINE_FORMATS:
         headers = _attachment_headers(

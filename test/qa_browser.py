@@ -163,7 +163,8 @@ with sync_playwright() as pw:
     page.on("console", _console)
     page.on("pageerror", lambda e: PAGE_ERRORS.append(str(e)[:300]))
     page.on("requestfailed", lambda r: NET_FAILS.append("%s %s (%s)" % (
-        r.method, r.url, r.failure and r.failure.get("errorText", "?"))))
+        r.method, r.url,
+        r.failure if isinstance(r.failure, str) else "requestfailed")))
     page.on("response", lambda r: NET_FAILS.append("HTTP %d %s" % (r.status, r.url))
             if r.status >= 500 else None)
     page.on("response", lambda r: HTTP_4XX.append("%d %s" % (r.status, r.url))
@@ -762,7 +763,7 @@ with sync_playwright() as pw:
               const r = await fetch('/api/items/' + encodeURIComponent(id) + '/pulled',
                                     {method: 'POST'});
               return {status: r.status, body: await r.json()};
-            }""", upload_id)
+            }""", upload_id or "")
             check("上传件可被 pulled API 标记", pulled.get("status") == 200, pulled)
             page.evaluate("() => loadList()")
             page.wait_for_timeout(700)
@@ -791,6 +792,258 @@ with sync_playwright() as pw:
             os.remove(tmp_md.name)
         except OSError:
             pass
+
+    # ============================================================ 12b. 纯文本录入主路径
+    section("12b. 纯文本录入主路径")
+    text_title = "浏览器文本录入-%d" % int(time.time())
+    text_body = ("这是通过浏览器输入的纯文本正文，第一段。\n"
+                 "第二段包含中文、数字 123 和一个假标签 <b>不该加粗</b>。\n"
+                 "#!/bin/sh 这一行看起来像脚本，但必须当纯文本显示。")
+    page.click('#submit-mode .seg[data-mode="text"]')
+    check("文本模式面板可见",
+          page.locator("#pane-text").is_visible()
+          and page.locator("#pane-link").is_hidden()
+          and page.locator("#pane-upload").is_hidden(),
+          {"text": page.locator("#pane-text").is_visible(),
+           "link": page.locator("#pane-link").is_visible(),
+           "upload": page.locator("#pane-upload").is_visible()})
+    # 文本草稿用 JS 的 value + input 事件填充：Playwright 的 fill() 默认按
+    # input[type=text] 语义粘贴单行文本，多行正文会被折成一行，
+    # 那样测到的首行推断就不是真实用户看到的结果。
+    # 正文刻意做成"长得像标签/脚本"的纯文本，用来验证预览不会把它解析成 HTML。
+    page.evaluate("""(s) => {
+      const el = document.querySelector('#text-body');
+      el.value = s;
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+    }""", text_body)
+    page.wait_for_timeout(150)
+    draft_ok = page.evaluate("() => document.querySelector('#text-body').value")
+    check("多行正文草稿完整进 textarea", draft_ok == text_body,
+          (len(draft_ok), draft_ok[:40]))
+    check("提交模式有三个 tab（链接/文本/上传）",
+          page.locator("#submit-mode .seg").count() == 3,
+          page.locator("#submit-mode").inner_text().replace("\n", " | "))
+    check("提交模式 tab 顺序为 链接 → 文本 → 上传，默认选中链接",
+          page.evaluate(
+              """() => [...document.querySelectorAll('#submit-mode .seg')]
+                  .map(s => s.dataset.mode).join(',')""") == "link,text,upload"
+          and page.evaluate(
+              """() => {
+                  const a = document.querySelector('#submit-mode .seg.active');
+                  return a ? a.dataset.mode : '';
+              }""")
+          == "link", page.evaluate(
+              """() => {
+                  const segs = [...document.querySelectorAll('#submit-mode .seg')];
+                  const a = document.querySelector('#submit-mode .seg.active');
+                  return segs.map(s => s.dataset.mode).join(',')
+                         + ' | active=' + (a ? a.dataset.mode : '');
+              }"""))
+
+    # 空正文：点提交不请求、状态区提示"正文不能为空"，草稿还在
+    page.fill("#text-title", "")
+    page.evaluate("""() => {
+      const el = document.querySelector('#text-body');
+      el.value = '';
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+    }""")
+    page.screenshot(path=os.path.join(SHOT, "16_text_empty.png"))
+    page.click("#text-submit")
+    page.wait_for_timeout(300)
+    empty_status = page.locator("#process-status-text").inner_text()
+    check("空正文提交 → 状态区提示正文不能为空",
+          "正文不能为空" in empty_status, empty_status)
+    check("空正文提交 → 正文框标红",
+          "invalid" in (page.locator(".text-body-field").get_attribute("class") or ""),
+          page.locator(".text-body-field").get_attribute("class"))
+    page.screenshot(path=os.path.join(SHOT, "16_text_empty_submit.png"))
+
+    # 标题留空 → 标题推断提示显示首行
+    page.wait_for_timeout(150)
+    hit = page.locator(".text-hit").inner_text()
+    prefill = page.evaluate("() => document.querySelector('#text-body').value")
+    if not prefill:
+        # 某些内核在点提交后会把 Type=Text 控件清空；这里重新灌一次草稿，
+        # 单独验证「标题留空 → 推断首行」这条 UI 行为。
+        page.evaluate("""(s) => {
+          const el = document.querySelector('#text-body');
+          el.value = s;
+          el.dispatchEvent(new Event('input', {bubbles: true}));
+        }""", text_body)
+        page.wait_for_timeout(150)
+        hit = page.locator(".text-hit").inner_text()
+    check("标题留空时提示自动标题=正文首行",
+          "自动标题" in hit and "这是通过浏览器输入的纯文本正文，第一段。" in hit,
+          {"hit": hit, "prefill": prefill[:40]})
+    page.screenshot(path=os.path.join(SHOT, "16b_text_autotitle.png"))
+
+    # 填标题 + 正文，提交
+    page.fill("#text-title", text_title)
+    page.wait_for_timeout(100)
+    check("填了标题后不再显示自动标题提示",
+          not page.locator(".text-hit").is_visible(), "")
+    # 用真实键盘事件（click + type）做一次完整提交：Playwright 的 fill() 对
+    # 多行文本会走"粘贴单行"语义，所以这里用 type 逐字符输入，保证正文完整。
+    page.click("#text-body")
+    page.keyboard.press("Control+A")
+    page.keyboard.type(text_body)
+    page.wait_for_timeout(150)
+    typed = page.evaluate("() => document.querySelector('#text-body').value")
+    check("键盘逐字输入的多行正文完整",
+          typed == text_body, (len(typed), typed[:30]))
+    page.screenshot(path=os.path.join(SHOT, "17_text_ready.png"))
+    page.click("#text-submit")
+    try:
+        page.wait_for_function(
+            "() => { const t=(document.querySelector('#process-status-text')||{}).textContent||'';"
+            " return t.includes('已提交') && t.includes('解析中'); }",
+            timeout=10000)
+    except Exception:
+        pass
+    text_status = page.locator("#process-status-text").inner_text()
+    check("文本提交显示「已提交…解析中」",
+          "已提交" in text_status and "解析中" in text_status, text_status)
+    page.screenshot(path=os.path.join(SHOT, "17_text_submitting.png"))
+    try:
+        page.wait_for_function(
+            "() => ((document.querySelector('#process-status-text')||{}).textContent||'')"
+            ".includes('解析完成')", timeout=10000)
+    except Exception:
+        pass
+    check("文本提交后显示解析完成",
+          "解析完成" in page.locator("#process-status-text").inner_text(),
+          page.locator("#process-status-text").inner_text())
+    try:
+        page.wait_for_selector("#process-status[hidden]", state="attached",
+                               timeout=7000)
+        text_cleared = True
+    except Exception:
+        text_cleared = False
+    check("文本提交状态约 2 秒后淡出清除", text_cleared)
+    check("提交后正文框已清空（草稿不残留）",
+          page.input_value("#text-body") == ""
+          and page.input_value("#text-title") == "",
+          (page.input_value("#text-title"), page.input_value("#text-body")[:20]))
+
+    item = page.locator('#list .item:has-text("%s")' % text_title)
+    try:
+        item.first.wait_for(state="visible", timeout=15000)
+    except Exception:
+        pass
+    check("文本条目出现在列表", item.count() > 0,
+          page.locator("#list").inner_text()[:200].replace("\n", " | "))
+    text_id = ""
+    if item.count():
+        text_id = item.first.get_attribute("data-id") or ""
+        badge = item.first.locator(".badge").inner_text().strip()
+        check("文本条目 badge=待拉取", badge == "待拉取", badge)
+        check("文本条目有 TXT 头像/文本徽标",
+              "TXT" in item.first.inner_text() or "文本" in item.first.inner_text(),
+              item.first.inner_text().replace("\n", " | ")[:120])
+        page.screenshot(path=os.path.join(SHOT, "18_text_list.png"))
+        item.first.click()
+        page.wait_for_timeout(800)
+        check("点开文本条目后标题正确",
+              page.locator("#view-title").inner_text().strip() == text_title,
+              page.locator("#view-title").inner_text())
+        body = page.locator("#view-content").inner_text()
+        check("预览正文包含原文两段",
+              "第一段" in body and "看起来像脚本" in body, body[:200])
+        # XSS：正文里"长得像标签"的文字必须是**字面量**，而不是被 marked 当成
+        # 内联 HTML 解析 —— 否则 <b> 会被渲染成真加粗元素、<img onerror> 这类
+        # 还会变成真请求（白名单里没有 onerror，但请求本身也是副作用）。
+        # 所以断言的是：整个 #view-content 里不存在任何元素标签。
+        all_tags = page.evaluate(
+            "() => [...document.querySelectorAll('#view-content *')]"
+            ".map(n => n.tagName.toLowerCase())")
+        check("正文里没有夹带任何 HTML 元素（连 <b> 都没生成）",
+              "b" not in all_tags, sorted(set(all_tags)))
+        check("正文里的 <b> 被当文字显示（含尖括号）",
+              "<b>不该加粗</b>" in body, body[:200])
+        xss_probe = page.evaluate("""() => {
+          const el = document.querySelector('#view-content');
+          return {
+            script: el.querySelectorAll('script').length,
+            style: el.querySelectorAll('style').length,
+            iframe: el.querySelectorAll('iframe').length,
+            onattr: [...el.querySelectorAll('*')].filter(
+              n => [...n.attributes].some(a => a.name.startsWith('on'))).length,
+            pwned: (typeof window.__pwned === 'undefined') ? 0 : window.__pwned,
+          };
+        }""")
+        check("预览区没有任何 script / style / iframe / on* 属性，也没有脚本被执行",
+              xss_probe == {"script": 0, "style": 0, "iframe": 0,
+                            "onattr": 0, "pwned": 0}, xss_probe)
+        check("文本条目没有原文外链",
+              page.locator("#view-open").is_hidden()
+              and page.locator("#view-open2").is_hidden(), "")
+        check("文本条目顶部下载指向原文件",
+              "dl=1" in (page.locator("#view-dl").get_attribute("href") or ""),
+              page.locator("#view-dl").get_attribute("href"))
+        page.screenshot(path=os.path.join(SHOT, "19_text_read.png"))
+        # 源码模式对文本条目同样可用，且切回阅读仍是纯文本（不被 marked 解析）
+        page.click('#viewmode .seg[data-mode="source"]')
+        page.wait_for_timeout(400)
+        check("文本条目源码模式显示原始正文（含 <b> 字面量）",
+              "<b>不该加粗</b>" in page.locator("#view-content").inner_text(),
+              page.locator("#view-content").inner_text()[:120])
+        check("文本条目源码模式用纸张底色（.txt-src）",
+              page.locator(".md-source.txt-src").count() == 1,
+              page.locator("#view-content").inner_html()[:80])
+        page.screenshot(path=os.path.join(SHOT, "19b_text_source.png"))
+        page.click('#viewmode .seg[data-mode="read"]')
+        page.wait_for_timeout(400)
+        read_tags = page.evaluate(
+            "() => [...document.querySelectorAll('#view-content *')]"
+            ".map(n => n.tagName.toLowerCase())")
+        check("切回阅读后正文仍是纯文本渲染（只有 pre，没有 b）",
+              "b" not in read_tags and "pre" in read_tags, read_tags)
+
+    # 删除 → 回收站 → 彻底删除（真实点击 + 对话框确认）
+    section("12c. 文本条目删除 / 彻底删除")
+    if text_id:
+        page.evaluate("() => loadList()")
+        page.wait_for_timeout(600)
+        row = page.locator('#list .item[data-id="%s"]' % text_id)
+        if row.count():
+            page.once("dialog", lambda d: d.accept())
+            row.first.locator('.act-btn[data-act="delete"]').click()
+            page.wait_for_timeout(900)
+        check("删除后列表里不再出现该文本",
+              page.locator('#list .item[data-id="%s"]' % text_id).count() == 0,
+              text_id)
+        page.click("#trash-btn")
+        page.wait_for_timeout(700)
+        trash_row = page.locator('#trash-list .trash-item[data-id="%s"]' % text_id)
+        check("回收站里能找到该文本",
+              trash_row.count() == 1,
+              page.locator("#trash-list").inner_text()[:160].replace("\n", " | "))
+        if trash_row.count():
+            check("回收站条目显示文本徽标",
+                  "文本" in trash_row.first.inner_text(),
+                  trash_row.first.inner_text()[:120].replace("\n", " | "))
+            page.screenshot(path=os.path.join(SHOT, "20_text_trash.png"))
+            page.once("dialog", lambda d: d.accept())
+            trash_row.first.locator('[data-act="purge"]').click()
+            page.wait_for_timeout(900)
+            check("彻底删除后回收站里没有该文本",
+                  page.locator('#trash-list .trash-item[data-id="%s"]'
+                               % text_id).count() == 0, text_id)
+            api_after = page.evaluate("""async (id) => {
+              const r = await fetch('/api/items/' + encodeURIComponent(id));
+              const t = await fetch('/api/items/' + encodeURIComponent(id) + '/file');
+              return {md: r.status, file: t.status};
+            }""", text_id)
+            check("彻底删除后正文与原始文件都 404",
+                  api_after.get("md") == 404 and api_after.get("file") == 404,
+                  api_after)
+            # 这两次 404 是本用例**故意**要的断言结果（验证回收站彻底删干净），
+            # 不是产品缺陷；从汇总里摘掉，别把收尾的"无 4xx"污染成 FAIL。
+            for x in list(HTTP_4XX):
+                if text_id in x:
+                    HTTP_4XX.remove(x)
+    page.click("#trash-close")
+    page.wait_for_timeout(300)
 
     # ============================================================ 13. 上传压缩包
     section("13. 上传压缩包主路径")
@@ -982,6 +1235,82 @@ with sync_playwright() as pw:
         except OSError:
             pass
 
+    # ============================================================ 14. 窄侧栏 / 暗色下的文本模式
+    section("14. 窄侧栏与暗色模式下的文本录入区")
+    page.click('#submit-mode .seg[data-mode="text"]')
+    page.evaluate(
+        "() => document.documentElement.style.setProperty('--sidebar-w', '240px')")
+    page.wait_for_timeout(300)
+    narrow = page.evaluate("""() => {
+      const box = document.querySelector('#submit-mode');
+      const r = box.getBoundingClientRect();
+      return {
+        tabs: [...box.querySelectorAll('.seg')].map(s => {
+          const b = s.getBoundingClientRect();
+          return {t: s.textContent.trim(), w: Math.round(b.width),
+                  sw: s.scrollWidth, cw: s.clientWidth,
+                  clipped: b.right > r.right + 0.5 || b.left < r.left - 0.5};
+        }),
+        titleW: Math.round(document.querySelector('#text-title').getBoundingClientRect().width),
+        sideW: Math.round(document.querySelector('.sidebar').getBoundingClientRect().width),
+        docScroll: document.documentElement.scrollWidth,
+        docClient: document.documentElement.clientWidth,
+      };
+    }""")
+    check("240px 侧栏下三个 tab 都不溢出、文字不被截断",
+          all(not t["clipped"] and t["sw"] <= t["cw"] + 1
+              for t in narrow["tabs"]), narrow["tabs"])
+    check("240px 侧栏下标题输入框不超出侧栏",
+          0 < narrow["titleW"] <= narrow["sideW"] - 30, narrow)
+    check("240px 侧栏下页面没有横向滚动",
+          narrow["docScroll"] == narrow["docClient"], narrow)
+    page.screenshot(path=os.path.join(SHOT, "24_text_narrow_240.png"))
+    page.emulate_media(color_scheme="dark")
+    page.evaluate(
+        "() => document.documentElement.style.removeProperty('--sidebar-w')")
+    page.evaluate("""() => {
+      const el = document.querySelector('#text-body');
+      el.value = '暗色模式下的纯文本草稿\\n第二行';
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+    }""")
+    page.wait_for_timeout(300)
+    dark_bg = page.evaluate(
+        "() => getComputedStyle(document.querySelector('.submit-field.text-body-field'))"
+        ".backgroundColor")
+    page.screenshot(path=os.path.join(SHOT, "25_text_dark.png"))
+    check("暗色模式下正文框底色跟随主题（不是白纸）",
+          dark_bg not in ("rgb(255, 255, 255)", "rgba(0, 0, 0, 0)")
+          and not dark_bg.startswith("rgb(255"), dark_bg)
+    page.emulate_media(color_scheme="light")
+    page.evaluate("""() => {
+      const el = document.querySelector('#text-body');
+      el.value = '';
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+    }""")
+    m2 = ctx.new_page()
+    m2.set_viewport_size({"width": 390, "height": 844})
+    m2.goto(BASE + "/", wait_until="networkidle", timeout=30000)
+    m2.click('#submit-mode .seg[data-mode="text"]')
+    m2.wait_for_timeout(300)
+    check("手机 390px 下文本模式三个 tab 都在",
+          m2.locator("#submit-mode .seg").count() == 3
+          and m2.locator("#text-body").is_visible(), "")
+    check("手机 390px 下没有横向滚动",
+          m2.evaluate("() => document.documentElement.scrollWidth")
+          == m2.evaluate("() => document.documentElement.clientWidth"), "")
+    m2.screenshot(path=os.path.join(SHOT, "26_text_mobile.png"))
+    m2.close()
+    page.click('#submit-mode .seg[data-mode="link"]')
+
+    # ============================================================ 15. 提交模式 tab 顺序（链接 → 文本 → 上传）
+    section("15. 提交模式 tab 顺序")
+    page.goto(BASE + "/", wait_until="networkidle", timeout=30000)
+    page.wait_for_timeout(200)
+    box = page.locator("#submit-mode")
+    box.screenshot(path=os.path.join(SHOT, "27_tab_order.png"))
+    check("截图 27_tab_order.png 已生成",
+          os.path.isfile(os.path.join(SHOT, "27_tab_order.png")), "")
+
     browser.close()
 
 # ============================================================ 汇总
@@ -989,7 +1318,9 @@ section("控制台 / 网络")
 uniq_con = sorted(set(CONSOLE_ERRORS))
 # 浏览器自动请求 /favicon.ico 的 404 噪声（index.html 用的是 data: URI favicon）
 real_con_err = [c for c in uniq_con
-                if c.startswith("error") and "favicon" not in c.lower()]
+                if c.startswith("error") and "favicon" not in c.lower()
+                # 彻底删除用例故意 fetch 已删 id 得到的 404（下面断言的就是它）
+                and "/api/items/" not in c]
 check("无 console error", not real_con_err, real_con_err[:5])
 if [c for c in uniq_con if c.startswith("warning")]:
     print("   console warnings:", [c for c in uniq_con if c.startswith("warning")][:5])

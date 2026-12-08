@@ -8,6 +8,7 @@
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -473,6 +474,43 @@ routes_py = open(os.path.join(ROOT, "app", "routes.py"), encoding="utf-8").read(
 check("非白名单格式强制 attachment",
       "_INLINE_FORMATS" in routes_py
       and "if dl or fmt not in _INLINE_FORMATS" in routes_py, "")
+
+# ================================================================ 11. 纯文本录入回归
+section("11. 文本录入的安全与结构断言")
+check("上传接口复用了统一的写入助手（raw→md→标记 + 全回滚）",
+      "_store_upload(cfg, id_, data, ext, meta, body)" in routes_py, "")
+check("回滚会顺手清掉 .tmp 残留", "def _cleanup_tmp" in routes_py, "")
+check("文本正文判空在后端（empty → 400）",
+      'if e.code == "empty"' in routes_py and 'status_code=400' in routes_py, "")
+check("文本超长映射 413（与上传单文件上限同一个配置项）",
+      "cfg.upload_max_bytes" in routes_py and "status_code=413" in routes_py, "")
+check("txt 不在内联白名单里",
+      '"txt"' not in routes_py.split("_INLINE_FORMATS")[1].split(")")[0], "")
+check("列表把文本件归入上传族（不依赖原文件仍在）",
+      "textingest.TEXT_ENGINE" in routes_py, "")
+check("文本条目预览走 textContent（不经 marked）",
+      "function renderPlainText" in js
+      and "pre.textContent = state.currentBody" in js, "")
+check("文本条目不会被塞进 iframe 预览分支",
+      "&& !isTextItem(it)" in js, "")
+check("前端标题推断与后端同口径（剥离成对强调符）",
+      "\\w\\u4e00-\\u9fff" in js and "function inferTextTitle" in js, "")
+check("请求体早拒覆盖 /api/texts",
+      open(os.path.join(ROOT, "app", "main.py"), encoding="utf-8").read()
+      .count('"/api/texts"') >= 1, "")
+html_txt = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+check("录入区有三个模式（链接/上传/文本）",
+      html_txt.count('data-mode="') >= 3 and 'data-mode="text"' in html_txt, "")
+check("文本模式有标题输入 + 正文 textarea",
+      'id="text-title"' in html_txt and 'id="text-body"' in html_txt, "")
+check("文本模式提示明说不执行 HTML/脚本",
+      "不执行其中的 HTML / 脚本" in html_txt, "")
+check("资源版本号已递增（app.css 与 app.js 的 v 相同）",
+      re.search(r"app\.css\?v=(\d+)", html_txt).group(1)
+      == re.search(r"app\.js\?v=(\d+)", html_txt).group(1)
+      and int(re.search(r"app\.css\?v=(\d+)", html_txt).group(1)) >= 31,
+      (re.search(r"app\.css\?v=(\d+)", html_txt).group(1),
+       re.search(r"app\.js\?v=(\d+)", html_txt).group(1)))
 
 # ================================================================ 汇总
 print("\n" + "=" * 64)

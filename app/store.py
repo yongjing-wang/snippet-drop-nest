@@ -608,9 +608,11 @@ def restore_trash(cfg, id_):
     dst_dir = cfg.failed_dir if where == "failed" else cfg.done_dir
     os.makedirs(dst_dir, exist_ok=True)
 
-    # 原始文件：只允许 md/markdown 扩展名，未知值一律回落 md（防止
-    # 被篡改的 sidecar 把任意后缀写进 uploads/）。缺失时扫 trash/ 兜底。
-    allowed = ("md", "markdown", "zip")
+    # 原始文件：只允许白名单扩展名，未知值一律回落 md（防止被篡改的
+    # sidecar 把任意后缀写进 uploads/）。缺失时扫 trash/ 兜底。
+    # ⚠️ "txt" 必须在这里：纯文本录入的原始文件就是 <id>.txt，漏掉它会让
+    #    恢复后的文件名被改成 <id>.md（内容还在，但扩展名被悄悄抹掉）。
+    allowed = ("md", "markdown", "zip", "txt")
     ext = (meta.get("upload_ext") or "").lstrip(".").lower()
     if ext not in allowed:
         ext = ""
@@ -618,6 +620,10 @@ def restore_trash(cfg, id_):
               if ext else find_trash_upload(cfg.trash_dir, id_))
     if ext and not os.path.exists(up_src):
         up_src = find_trash_upload(cfg.trash_dir, id_)
+        # sidecar 里的 upload_ext 和磁盘上的真实名字不一致（被篡改/旧版本
+        # 写入错误扩展名）→ 以磁盘上的名字为准，否则恢复后扩展名会漂移。
+        if up_src:
+            ext = ""
     fm = frontmatter.read_frontmatter(src)
     marker_src = os.path.join(cfg.trash_dir, "%s.upload" % id_)
     uploaded = ((fm.get("origin") == "upload") or bool(up_src)

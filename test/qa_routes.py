@@ -66,6 +66,8 @@ try:
           "POST /api/uploads" in api, api)
     check("API 索引包含 GET /api/items/<id>/file",
           "GET /api/items/<id>/file" in api, api)
+    check("API 索引包含 POST /api/texts",
+          "POST /api/texts" in api, api)
 except Exception as e:
     check("GET /api/ 是 JSON", False, "%s: %s" % (type(e).__name__, e))
 
@@ -77,6 +79,15 @@ for path, method in [("/api/items", "GET"), ("/api/health", "GET"),
 
 r = client.post("/api/links", json={"urls": ["https://x.example.com/a"]})
 check("POST /api/links -> 200", r.status_code == 200, r.status_code)
+
+# 纯文本录入：空正文 400，正常文本 200 且与上传件同构
+r = client.post("/api/texts", json={"text": ""})
+check("POST /api/texts 空正文 -> 400", r.status_code == 400, r.status_code)
+r = client.post("/api/texts", json={"text": "qa_routes 文本正文\n"})
+check("POST /api/texts -> 200", r.status_code == 200, r.status_code)
+acc = (r.json().get("accepted") or [])
+check("文本录入返回 accepted + id",
+      len(acc) == 1 and bool(acc[0].get("id")), r.text[:200])
 
 # 3) 非法路径 → 404 而不是 500
 r = client.get("/data:image/svg+xml,<svg>")

@@ -199,7 +199,14 @@ button,input,textarea{font-family:inherit;color:inherit}
 .submit-mode .seg{
   flex:1;height:28px;display:inline-flex;align-items:center;justify-content:center;gap:5px;
 }
-.submit-mode .seg svg{width:13px;height:13px}
+.submit-mode .seg svg{width:13px;height:13px;flex:none}
+/* 三个模式（链接 / 上传 / 文本）在侧栏最窄（240px）时每格约 64px：
+   允许图标和文字折行，但不要挤出格子的右边界。
+   只在窄侧栏出现，正常宽度下与两模式时完全一样。 */
+.submit-mode .seg{
+  min-width:0;padding:0 4px;line-height:1.15;
+  flex-wrap:wrap;text-align:center;
+}
 
 /* 上传文档：拖拽区 + 逐文件状态 */
 .dropzone{
@@ -249,6 +256,47 @@ button,input,textarea{font-family:inherit;color:inherit}
 }
 #submit-urls::placeholder{color:var(--text-quaternary)}
 .submit-row{display:flex;align-items:center;gap:10px;margin-top:10px}
+
+/* ===== 纯文本录入（第三种录入方式） =====
+   暖纸张风：标题用无边框输入（和提交框同一张"纸"），正文沿用 #submit-urls
+   的固定高度约定 —— 96px 起、可拖大，失焦不改变高度，
+   否则提交按钮会被顶走、第一次点击落到 OCR 空白处（见 #submit-urls 注释）。 */
+.text-title-field{margin-bottom:8px}
+.text-title-input{
+  height:34px;padding:0 12px;font-family:inherit;font-size:12.5px;
+  font-weight:550;letter-spacing:-.005em;
+  border:1px solid var(--border);border-radius:var(--r);background:var(--bg-subtle);
+  color:var(--text);transition:border-color .12s,background .12s,box-shadow .12s;
+  /* 宽度写死 100%：把同一个 input 放进 .input 之外的位置时，浏览器默认
+     width 是 size=20 的字符宽度，窄侧栏里会横向溢出。 */
+  width:100%;min-width:0;box-sizing:border-box;
+  text-overflow:ellipsis;
+}
+.text-title-input:focus{
+  outline:none;border-color:var(--accent);background:var(--bg-elevated);
+  box-shadow:0 0 0 3px var(--accent-soft);
+}
+.text-title-input::placeholder{color:var(--text-quaternary);font-weight:400}
+.text-body-field #text-body{
+  width:100%;border:none;background:transparent;resize:vertical;
+  padding:9px 12px;font-family:var(--font-mono);font-size:12px;line-height:1.6;
+  color:var(--text);outline:none;min-height:120px;max-height:320px;
+}
+.text-body-field #text-body::placeholder{color:var(--text-quaternary)}
+/* 标题推断预览 / 空正文提示：占位高度固定，避免出现时把按钮顶下去 */
+.text-hit{
+  display:none;margin-top:8px;padding:5px 9px;
+  border:1px dashed var(--border);border-radius:var(--r);
+  background:var(--bg-subtle);font-size:11.5px;line-height:1.5;
+  color:var(--text-tertiary);min-height:27px;
+}
+.text-hit.on{display:flex;align-items:center;gap:6px}
+.text-hit .th-label{flex:none;color:var(--text-quaternary)}
+.text-hit .th-value{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--text-secondary);font-weight:550;
+}
+.text-body-field.invalid{border-color:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
 
 .btn{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
@@ -454,9 +502,19 @@ body.batch-mode .item.selected:hover{background:var(--accent-soft)}
   background:var(--accent-soft);color:var(--accent);
   border:1px solid var(--accent-soft-hover);
 }
+/* 纯文本录入：用中性纸张色区分于 md/zip 的强调色徽标 */
+.fmt-badge.txt{
+  background:var(--bg-sunken);color:var(--text-secondary);
+  border-color:var(--border);
+}
 .site-avatar.file{
   font-size:9.5px;font-weight:750;letter-spacing:.04em;
   font-variant-numeric:tabular-nums;
+}
+/* 纯文本录入：头像压成中性纸张色（区分于 md/zip 的强调色） */
+.site-avatar.file.txt{
+  background:var(--bg-sunken);color:var(--text-secondary);
+  box-shadow:inset 0 0 0 1px var(--border);
 }
 .site-avatar.zip .zip-avatar{width:17px;height:17px}
 
@@ -881,6 +939,23 @@ html.resizing *{user-select:none !important}
   background:var(--bg-sunken);border:1px solid var(--border);border-radius:var(--r);
   padding:18px 20px;overflow-x:auto;white-space:pre;color:var(--text);
   tab-size:2;
+}
+
+/* 纯文本录入的阅读区：正文是 textContent 渲染的 <pre>，保留换行与空格，
+   和「源码」视图视觉一致但语气更暖（纸张底色，不是代码块）。 */
+.view-content.plain-text{padding-top:4px}
+.plain-body{
+  margin:0;font-family:var(--font-mono);font-size:13px;line-height:1.75;
+  background:var(--bg-subtle);border:1px solid var(--border);
+  border-left:3px solid var(--accent-soft-hover);
+  border-radius:var(--r);padding:16px 18px;
+  white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);tab-size:2;
+}
+/* 文本条目切到源码模式时也用同一块"纸张"底色：纯文本没有语法高亮，
+   深色代码块在这里只是噪音（md 条目的源码视图保持原样）。 */
+.md-source-wrap .md-source.txt-src{
+  background:var(--bg-subtle);border:1px solid var(--border);
+  border-left:3px solid var(--accent-soft-hover);white-space:pre-wrap;
 }
 
 /* 标题外链（点标题跳原网页） */
