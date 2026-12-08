@@ -244,6 +244,58 @@ if got_u != want_u or got_p != want_p:
 ' "$CONFIG_FILE"
 }
 
+# 最后的落盘校验：**直接验证磁盘上的两份文件互相说得通**。
+# 光比对"两次输入"挡不住"两次都输成同一个错值"——那正是上次 .htpasswd 与
+# config.ini 长期分叉的事故形态。这里不看输入，只看落盘结果：
+#   1) config.ini 的 [auth] 读回来必须和本次输入完全一致（上面的 verify_config 已做）；
+#   2) .htpasswd 的用户名必须与 config.ini 一致，且它的哈希必须真的对应
+#      config.ini 里那个密码（用 htpasswd -vb 校验；没有 htpasswd 就用 openssl
+#      按 .htpasswd 里现成的 salt 重算比对）。
+# 密码一律走 stdin，不进 argv（避免出现在 ps 里）。
+verify_credentials() {
+    python3 - "$CONFIG_FILE" "$HTPASSWD_FILE" <<'PY'
+import configparser, shutil, subprocess, sys
+
+config_file, htpasswd_file = sys.argv[1], sys.argv[2]
+cp = configparser.ConfigParser(interpolation=None)
+cp.read(config_file, encoding="utf-8")
+want_user = cp.get("auth", "username", fallback="")
+want_pass = cp.get("auth", "password", fallback="")
+
+line = ""
+with open(htpasswd_file, "r", encoding="utf-8", errors="replace") as f:
+    for raw in f:
+        if raw.strip():
+            line = raw.rstrip("\r\n")
+            break
+user, sep, hashed = line.partition(":")
+if not sep or not user:
+    raise SystemExit(".htpasswd 格式不正确（应为 user:hash）")
+if user != want_user:
+    raise SystemExit(".htpasswd 用户名（%r）与 config.ini（%r）不一致"
+                     % (user, want_user))
+
+def run(cmd, data):
+    return subprocess.run(cmd, input=data, capture_output=True, text=True)
+
+if shutil.which("htpasswd"):
+    # -v 只读校验；密码从 stdin 喂进去
+    r = run(["htpasswd", "-vbi", htpasswd_file, want_user], want_pass + "\n")
+    ok = r.returncode == 0
+    hint = (r.stdout + r.stderr).strip()
+else:
+    # 没有 htpasswd（本地测试机常见）：按 .htpasswd 里现成的 salt 重算 apr1
+    parts = hashed.split("$")
+    if len(parts) < 4 or parts[1] != "apr1":
+        raise SystemExit("既没有 htpasswd，.htpasswd 里也不是 apr1 格式，无法校验")
+    r = run(["openssl", "passwd", "-apr1", "-salt", parts[2], "-stdin"], want_pass)
+    ok = r.returncode == 0 and ("%s:%s" % (want_user, r.stdout.strip())) == line
+    hint = "" if ok else "openssl 重算的哈希与 .htpasswd 不一致"
+if not ok:
+    raise SystemExit(".htpasswd 里的哈希与 config.ini 的密码不匹配：%s" % hint)
+PY
+}
+
 # htpasswd 缺失时用 openssl apr1 兜底（仍然从 stdin 读密码）。
 write_htpasswd() {
     local user="$1" pass="$2"
@@ -402,6 +454,11 @@ do_set() {
     if ! write_htpasswd "$user" "$pass"; then
         rollback "$config_bak" "$htpasswd_bak" "$had_htpasswd"
         die "重建 .htpasswd 失败"
+    fi
+    # 落盘校验：config.ini 与 .htpasswd 必须互相对得上，再动服务。
+    # 不合就直接回滚——绝不让"401 但服务是绿的"这种状态上线。
+    if ! verify_credentials; then
+        rollback_and_die "账号文件落盘校验失败（config.ini 与 .htpasswd 不一致），已回滚账号文件。"
     fi
 
     # 统一 640 root:www-data：nginx worker（www-data）需要读权限，600 会导致 500。

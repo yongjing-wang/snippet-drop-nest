@@ -270,6 +270,110 @@ diff -q "$TMP/before_https_fail.htpasswd" "$HTPASSWD" >/dev/null \
 [ "$(stat -c '%a' "$HTPASSWD")" = "640" ] \
     || fail "HTTPS 失败后 .htpasswd 权限未恢复为原 640"
 
+# ---------------------------------------------------------------- 落盘校验
+# 模拟上次事故：.htpasswd 的哈希与 config.ini 的密码对不上。写完之后这一步
+# 必须发现并回滚，而不是放行到 nginx/reload/健康检查。
+echo "== 落盘校验：.htpasswd 与 config.ini 不一致 → 回滚 =="
+# 桩只做两件事：写入模式故意落一个"其他密码"的合法 apr1 哈希；校验模式回调真实实现。
+# 真实 htpasswd 的位置用 command -v 取（Git Bash 下没有 htpasswd，就走 openssl 兜底）。
+REAL_HTPASSWD="$(command -v htpasswd || true)"
+mkdir -p "$TMP/fakebin-badhash"
+cat > "$TMP/fakebin-badhash/htpasswd" <<SH
+#!/usr/bin/env bash
+# 参数形态：htpasswd -c -i <文件> <用户名>  → 文件是 \$3，用户名是 \$4
+if [[ "\${1:-}" == -*c* ]]; then
+    # 写入模式：丢掉真实密码，落一个别的密码的哈希（模拟"两次输成同一个错值"）
+    cat >/dev/null
+    printf '%s\n' "\${4:-admin}:\$apr1\$zzzzzzzz\$lTHbV7CqX5S1bV0m6QJ1w0" > "\${3}"
+    exit 0
+fi
+if [ -n "$REAL_HTPASSWD" ]; then
+    exec "$REAL_HTPASSWD" "\$@"
+fi
+exit 1
+SH
+chmod +x "$TMP/fakebin-badhash/htpasswd"
+cp "$CONFIG" "$TMP/before_badhash.ini"
+cp "$HTPASSWD" "$TMP/before_badhash.htpasswd"
+BADPASS="${NEWPASS}-badhash"
+set +e
+printf 'badhashuser\n%s\n%s\n' "$BADPASS" "$BADPASS" \
+    | PATH="$TMP/fakebin-badhash:$PATH" \
+      AUTH_CONFIG_FILE="$CONFIG" AUTH_HTPASSWD_FILE="$HTPASSWD" \
+      AUTH_SKIP_SERVICES=1 \
+      bash "$SCRIPT" set > "$TMP/badhash.out" 2>&1
+badhash_rc=$?
+set -e
+cat "$TMP/badhash.out"
+if [ "$badhash_rc" -eq 0 ]; then
+    fail ".htpasswd 与 config.ini 不一致时脚本仍然成功"
+fi
+grep -q '落盘校验失败' "$TMP/badhash.out" \
+    || fail "落盘校验失败没有给出清晰错误"
+# 必须精确命中"哈希与密码不匹配"这条，而不是被用户名检查先拦下来
+grep -q '哈希与 config.ini 的密码不匹配' "$TMP/badhash.out" \
+    || fail "落盘校验没有校验到哈希本身（可能只是被用户名检查拦下）"
+grep -q '已回滚 config.ini 和 .htpasswd' "$TMP/badhash.out" \
+    || fail "落盘校验失败后没有回滚"
+diff -q "$TMP/before_badhash.ini" "$CONFIG" >/dev/null \
+    || fail "落盘校验失败后 config.ini 未回滚"
+diff -q "$TMP/before_badhash.htpasswd" "$HTPASSWD" >/dev/null \
+    || fail "落盘校验失败后 .htpasswd 未回滚"
+! grep -q '^badhashuser:' "$HTPASSWD"
+
+# 正路：正常写入后落盘校验通过（无 htpasswd 的机器走 openssl 兜底路径）
+echo "== 落盘校验：正常写入 → 通过（openssl 兜底或 htpasswd -vb） =="
+OKPASS="${NEWPASS}-verifyok"
+printf 'verifyok\n%s\n%s\n' "$OKPASS" "$OKPASS" \
+    | AUTH_CONFIG_FILE="$CONFIG" AUTH_HTPASSWD_FILE="$HTPASSWD" \
+      AUTH_SKIP_SERVICES=1 bash "$SCRIPT" set > "$TMP/verify_ok.out" 2>&1
+cat "$TMP/verify_ok.out"
+grep -q '^username = verifyok$' "$CONFIG" \
+    || fail "落盘校验通过后没有写入新账号"
+grep -q '^verifyok:' "$HTPASSWD" \
+    || fail "落盘校验通过后 .htpasswd 里没有新用户"
+! grep -q '落盘校验失败' "$TMP/verify_ok.out" \
+    || fail "正常路径被落盘校验误判为失败"
+
+# 生产走的是 htpasswd -vbi 分支。本地未必有 htpasswd，用一个只实现 -vbi 的替身，
+# 确保"哈希对得上才通过、对不上就失败"这条规则真的被执行（不能只测 openssl 兜底）。
+echo "== 落盘校验：htpasswd -vbi 分支 =="
+if [ -n "$REAL_HTPASSWD" ]; then
+    echo "    （本机已有 htpasswd，vbi 分支随上面的正常路径覆盖）"
+else
+    # 本机没有 htpasswd：用只实现 -vbi 的替身，强制走到生产那条分支
+    mkdir -p "$TMP/fakebin-vbi"
+    cat > "$TMP/fakebin-vbi/htpasswd" <<'SH'
+#!/usr/bin/env bash
+# 写入（-c -i 文件 用户名）：从 stdin 读密码，落 apr1
+if [[ "${1:-}" == -*c* ]]; then
+    IFS= read -r pass
+    printf '%s:%s\n' "$4" "$(printf '%s' "$pass" | openssl passwd -apr1 -stdin)" > "$3"
+    exit 0
+fi
+# 校验（-vbi 文件 用户名）：从 stdin 读密码，按文件里的 salt 重算比对
+[ "$1" = "-vbi" ] || { echo "stub: unexpected $*" >&2; exit 9; }
+IFS= read -r pass
+line="$(head -n 1 "$2")"
+salt="$(printf '%s' "$line" | cut -d'$' -f3)"
+want="$(printf '%s' "$pass" | openssl passwd -apr1 -salt "$salt" -stdin)"
+[ "$line" = "$3:$want" ] && { echo ok; exit 0; }
+echo "Password for user $3 incorrect." >&2
+exit 1
+SH
+    chmod +x "$TMP/fakebin-vbi/htpasswd"
+    VBPASS="${NEWPASS}-vbi"
+    printf 'vbiuser\n%s\n%s\n' "$VBPASS" "$VBPASS" \
+        | PATH="$TMP/fakebin-vbi:$PATH" \
+          AUTH_CONFIG_FILE="$CONFIG" AUTH_HTPASSWD_FILE="$HTPASSWD" \
+          AUTH_SKIP_SERVICES=1 bash "$SCRIPT" set > "$TMP/vbi_ok.out" 2>&1
+    cat "$TMP/vbi_ok.out"
+    grep -q '^username = vbiuser$' "$CONFIG" \
+        || fail "htpasswd -vbi 分支的正常写入没有通过"
+    grep -q '已更新 config.ini' "$TMP/vbi_ok.out" \
+        || fail "htpasswd -vbi 分支没有走到成功分支"
+fi
+
 # ---------------------------------------------------------------- 输入校验
 echo "== 拒绝空密码 =="
 before="$(sha256sum "$CONFIG")"

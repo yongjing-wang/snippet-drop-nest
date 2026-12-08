@@ -823,22 +823,13 @@ with sync_playwright() as pw:
     check("提交模式有三个 tab（链接/文本/上传）",
           page.locator("#submit-mode .seg").count() == 3,
           page.locator("#submit-mode").inner_text().replace("\n", " | "))
-    check("提交模式 tab 顺序为 链接 → 文本 → 上传，默认选中链接",
+    check("提交模式 tab 顺序为 链接 → 文本 → 上传",
           page.evaluate(
               """() => [...document.querySelectorAll('#submit-mode .seg')]
-                  .map(s => s.dataset.mode).join(',')""") == "link,text,upload"
-          and page.evaluate(
-              """() => {
-                  const a = document.querySelector('#submit-mode .seg.active');
-                  return a ? a.dataset.mode : '';
-              }""")
-          == "link", page.evaluate(
-              """() => {
-                  const segs = [...document.querySelectorAll('#submit-mode .seg')];
-                  const a = document.querySelector('#submit-mode .seg.active');
-                  return segs.map(s => s.dataset.mode).join(',')
-                         + ' | active=' + (a ? a.dataset.mode : '');
-              }"""))
+                  .map(s => s.dataset.mode).join(',')""") == "link,text,upload",
+          page.evaluate(
+              """() => [...document.querySelectorAll('#submit-mode .seg')]
+                  .map(s => s.dataset.mode).join(',')"""))
 
     # 空正文：点提交不请求、状态区提示"正文不能为空"，草稿还在
     page.fill("#text-title", "")
@@ -1304,12 +1295,37 @@ with sync_playwright() as pw:
 
     # ============================================================ 15. 提交模式 tab 顺序（链接 → 文本 → 上传）
     section("15. 提交模式 tab 顺序")
-    page.goto(BASE + "/", wait_until="networkidle", timeout=30000)
-    page.wait_for_timeout(200)
-    box = page.locator("#submit-mode")
-    box.screenshot(path=os.path.join(SHOT, "27_tab_order.png"))
+    # 用全新 context 保证是"首次加载"的默认状态（提交模式不持久化，
+    # 同一页面里 goto 回来后仍可能保留上一次点击的 mode，不能用来断言默认值）。
+    fresh = browser.new_context(viewport={"width": 1440, "height": 900})
+    fp = fresh.new_page()
+    fp.goto(BASE + "/", wait_until="networkidle", timeout=30000)
+    fp.wait_for_timeout(200)
+    order = fp.evaluate(
+        """() => [...document.querySelectorAll('#submit-mode .seg')]
+            .map(s => s.dataset.mode).join(',')""")
+    active = fp.evaluate(
+        """() => {
+            const a = document.querySelector('#submit-mode .seg.active');
+            return a ? a.dataset.mode : '';
+        }""")
+    panes_hidden = fp.evaluate(
+        """() => [...document.querySelectorAll('.submit-pane')].map(p => ({
+            id: p.id, hidden: p.hidden }))""")
+    check("提交模式 tab 顺序为 链接 → 文本 → 上传",
+          order == "link,text,upload", order)
+    check("首次加载默认选中「链接」",
+          active == "link", active)
+    check("首次加载只显示链接面板（文本/上传隐藏）",
+          panes_hidden == [{"id": "pane-link", "hidden": False},
+                           {"id": "pane-text", "hidden": True},
+                           {"id": "pane-upload", "hidden": True}],
+          panes_hidden)
+    fp.locator("#submit-mode").screenshot(
+        path=os.path.join(SHOT, "27_tab_order.png"))
     check("截图 27_tab_order.png 已生成",
           os.path.isfile(os.path.join(SHOT, "27_tab_order.png")), "")
+    fresh.close()
 
     browser.close()
 
